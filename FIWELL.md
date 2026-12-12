@@ -34,21 +34,39 @@ Fiwell's Auth0 tenant, through its custom domain `https://auth.fiwell.com.br/` (
 with the tenant's `.us.auth0.com` address). Auth0 needs:
 
 - An API whose identifier is exactly `https://fiwell-v2-mcp-staging.fly.dev/http`
-  (`OIDC_RESOURCE`), so access tokens are JWTs with that audience. Its user-delegated
-  access is per-app: only the AI client applications below are authorized. A new client
-  needs its own application and that authorization, or its tokens are refused. Delete the
-  machine-to-machine test application Auth0 creates with a new API; the server never uses
-  client credentials.
+  (`OIDC_RESOURCE`), so access tokens are JWTs with that audience. Its "Default
+  Permissions for Third-Party Applications" grant user-delegated access (client access
+  stays off: the server never uses client credentials). Delete the machine-to-machine test
+  application Auth0 creates with a new API.
 - The tenant's Resource Parameter Compatibility Profile turned on, so the `resource`
   parameter MCP clients send is treated as the audience.
-- One Regular Web Application per AI client, each with that client's callback:
-  `https://claude.ai/api/mcp/auth_callback` for Claude (Client Secret Post) and
-  `https://chatgpt.com/connector_platform_oauth_redirect` for ChatGPT (Client Secret Basic).
-  Which method each client uses is not documented: if the token exchange fails, Auth0's logs
-  say why and the method is one setting. Each client ID and secret goes into that client's
-  connector settings, not into Fly.
-- Each application's grant to request `openid` and `email`, so the server can read the
-  caller's email from Auth0's UserInfo endpoint.
+- A post-login Action that puts the user's email in tokens for that API. The server reads
+  it from the token (`AUTH_BUDGET_ACL_IDENTITY_SOURCE=token`,
+  `AUTH_BUDGET_ACL_CLAIM=fiwell_email`), because claude.ai asks only for `offline_access`,
+  and Auth0's UserInfo endpoint refuses a token without `openid`:
+
+  ```js
+  exports.onExecutePostLogin = async (event, api) => {
+    const mcpApis = ['https://fiwell-v2-mcp-staging.fly.dev/http'];
+    if (mcpApis.includes(event.resource_server?.identifier) && event.user.email) {
+      api.accessToken.setCustomClaim('fiwell_email', event.user.email);
+    }
+  };
+  ```
+
+- How each AI client is registered, without Dynamic Client Registration (which would add
+  an application per connection):
+  - Claude registers through a Client ID Metadata Document (CIMD): tenant setting "Client
+    ID Metadata Document (CIMD) Registration" on, "Dynamic CIMD Registration" off, and the
+    application imported once with Applications > Create Application > Import from URL,
+    `https://claude.ai/oauth/mcp-oauth-client-metadata`. It is a third-party public client,
+    so the login connection (Username-Password-Authentication) is promoted to domain level.
+    People add the connector with the URL alone.
+  - Clients without a usable CIMD (ChatGPT's needs `private_key_jwt`, an Enterprise
+    feature) get a Regular Web Application with their callback, for example
+    `https://chatgpt.com/connector_platform_oauth_redirect` (Client Secret Basic), and people
+    paste its client ID and secret into the connector settings. "Claude (MCP staging)"
+    (Client Secret Post) is kept as a fallback of that kind.
 
 ## Who sees which budget
 
@@ -61,8 +79,8 @@ So adding someone (for example a course student) needs no change here:
 
 1. Add them to Fiwell's user directory, and let them sign in to Fiwell with Auth0 and create
    their budget.
-2. Give them the connector URL `https://fiwell-v2-mcp-staging.fly.dev/http` and the client
-   ID and secret of the application for the AI client they use (Claude or ChatGPT).
+2. Give them the connector URL `https://fiwell-v2-mcp-staging.fly.dev/http` (with ChatGPT,
+   also the client ID and secret of its application).
 3. They add it in that client and sign in with the same Auth0 login.
 
 Limits to keep in mind:

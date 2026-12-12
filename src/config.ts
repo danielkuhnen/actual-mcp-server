@@ -31,7 +31,7 @@ export function parseStrictByteSize(value: string): number | null {
 export const configSchema = z.object({
   ACTUAL_SERVER_URL: z.string().url(),
   ACTUAL_PASSWORD: z.string().default(''),
-  ACTUAL_BUDGET_SYNC_ID: z.string().min(1),
+  ACTUAL_BUDGET_SYNC_ID: z.string().optional(),
   // Optional per-budget encryption password (leave unset for unencrypted budgets)
   ACTUAL_BUDGET_PASSWORD: z.string().optional(),
   // #270: bound every upstream Actual API operation (api.init, downloadBudget,
@@ -80,6 +80,25 @@ export const configSchema = z.object({
   ACTUAL_IMPORT_TIMEOUT_MS: z.string().default('600000').transform(val => {
     const n = parseInt(val, 10);
     if (!Number.isFinite(n) || n < 0) return 600000;
+    if (n === 0) return 0;
+    return Math.min(Math.max(n, 250), 2147483647);
+  }),
+  /**
+   * #619: a separate bound for BANK SYNC, the other operation that is long by nature.
+   *
+   * The provider call is awaited inside the api lock, and upstream's own bounds for it are longer
+   * than the general 30 seconds: SimpleFIN 60 s for one account and 300 s for a batch, Pluggy.ai
+   * 60 s, GoCardless none (@actual-app/api 26.11.0). At the general bound a sync upstream still
+   * considered healthy was reported as "timed out" while its import kept running. The default is
+   * upstream's longest bound for ONE provider request; an all-accounts sync over several providers
+   * runs them in turn and can exceed it, which is why it is configurable. While it runs, a queued
+   * write that waits longer than ACTUAL_OP_TIMEOUT_MS for the lock is rejected as never run (see
+   * processWriteQueue), because a write landing after its client gave up gets retried and doubled. Same parse and clamp as the two bounds above; 0 disables it,
+   * which lets one stalled provider hold the process-global api mutex indefinitely.
+   */
+  ACTUAL_BANK_SYNC_TIMEOUT_MS: z.string().default('300000').transform(val => {
+    const n = parseInt(val, 10);
+    if (!Number.isFinite(n) || n < 0) return 300000;
     if (n === 0) return 0;
     return Math.min(Math.max(n, 250), 2147483647);
   }),
@@ -215,6 +234,12 @@ export const configSchema = z.object({
       });
       return z.NEVER;
     }),
+
+  // MCP_EXPERIMENTAL (ADR 0003, ADR 0004): comma list of experimental upstream features this
+  // process enables; empty (the default) enables none. A tool of a feature that is not named is
+  // neither published nor callable. Names are validated against the EXPERIMENTAL table by
+  // resolvePublishedToolNames (src/lib/toolsets.ts), where an unknown name aborts startup.
+  MCP_EXPERIMENTAL: z.string().default(''),
 
   // MCP_TOOL_SURFACE (#671) picks WHICH list of tools this process publishes: the compact
   // registry ('compact', the default since #680), the 85 legacy tools ('legacy', the opt-out),
@@ -385,6 +410,11 @@ export const configSchema = z.object({
       }
     }),
 })
+  .superRefine((cfg, ctx) => {
+    if (cfg.AUTH_BUDGET_DISCOVERY) return;
+    const required = z.string().min(1).safeParse(cfg.ACTUAL_BUDGET_SYNC_ID);
+    if (!required.success) ctx.addIssue({ code: 'custom', path: ['ACTUAL_BUDGET_SYNC_ID'], message: required.error.issues[0].message });
+  })
   // #688: discovery reads Actual's per-file access list, which only the OIDC + 'actual' pair resolves.
   .refine(
     cfg => !cfg.AUTH_BUDGET_DISCOVERY || (cfg.AUTH_PROVIDER === 'oidc' && cfg.AUTH_BUDGET_ACL_SOURCE === 'actual'),

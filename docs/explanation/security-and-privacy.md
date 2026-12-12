@@ -441,6 +441,8 @@ every other operation is. A `MCP_STATIC_TOKENS` principal (#572) is restricted t
 
 #### Discovery of permitted files
 
+In HTTP discovery without a default Sync ID, an unselected session can list permitted files and switch. Data operations require a resolved budget. Numbered entries confer no access by themselves. The unauthenticated health endpoint reports the aggregate service login outcome. Its cached failures are private to health probes and cannot deny a user a fresh ACL lookup.
+
 Use Actual Server 26.7.0 or newer for multi-user discovery. This includes
 the fixes in [26.6.0](https://github.com/advisories/GHSA-cq9c-6w48-qmfg)
 and [26.7.0](https://github.com/actualbudget/actual/security/advisories/GHSA-23vm-ffgg-qvjr).
@@ -507,6 +509,8 @@ withheld under `MCP_READ_ONLY=true`.
 
 #### Tool surface: MCP_TOOLSETS and MCP_READ_ONLY
 
+`MCP_EXPERIMENTAL` (#840) is a publication gate in the same family: a tool that depends on an upstream surface the `@actual-app/api` package does not promise to keep is registered but not published, and refused when called by name, until the operator names its feature. It is not an authorisation control: it says nothing about who may call a tool, and a tool it publishes is subject to the same authentication, per-user budget access and `MCP_READ_ONLY` as any other.
+
 `MCP_TOOLSETS`, `MCP_TOOLS` and `MCP_READ_ONLY` choose which tools the server publishes.
 A tool that is not published is both left out of `tools/list` and refused if called by
 name; the refusal names the setting responsible. The names below are the legacy `actual_*`
@@ -553,6 +557,64 @@ merged outside the release path. If these rulesets are changed, update this sect
 between this record and `gh api repos/agigante80/actual-mcp-server/rulesets` output is a
 red flag.
 
+### Release credentials scoped to environments (#694)
+
+The two long-lived release secrets are readable only by jobs that run on a protected ref.
+Each lives in a GitHub environment whose deployment policy names the refs allowed to use it,
+so a workflow edited and pushed on any other branch is refused before the job starts:
+
+| Environment | Deployment policy | Secret | Jobs |
+|-------------|-------------------|--------|------|
+| `release` | branch `main`, tag `v*` | `APP_PRIVATE_KEY` (the updater App key) | `update-test-release`, `npm-publish`, `mcp-registry-publish` |
+| `docker` | branches `main` and `develop`, tag `v*` | `DOCKERHUB_TOKEN` | `docker-build`, `docker-publish`, `docker-hub-description` |
+
+**Status: closed on 2026-12-03.** Both secrets live only in their environments; the
+repository-wide `APP_PRIVATE_KEY` and `DOCKERHUB_TOKEN` were deleted that day (steps 5 and 6 of
+#694), after v0.41.2 had published from inside the environments. A job that names no
+environment now reads an empty value for either secret. Later the same day both environments
+received fresh credentials: a new App private key and a new Docker Hub personal access token
+(permission "Repo Read, Write, Delete", which the Docker Hub description upload needs). The
+previous App keys and Docker Hub token are still valid, because other projects of the
+maintainer use them; they are revoked once those projects have moved to the new ones.
+
+`GITHUB_TOKEN`, `APP_ID` and `DOCKERHUB_USER` stay repository-wide: none of them is a
+credential on its own. The OIDC publish jobs are in `release` as well, because npm Trusted
+Publishing is bound to that environment name. `tests/unit/workflow_secret_environment.test.js`
+fails if a job uses one of these secrets, or requests `id-token: write`, without the matching
+environment, if a new secret appears without being classified, or if a gated job interpolates
+a dispatch input into a `run:` script (the `docker_tag_suffix` input now reaches the shell
+through `env:` and must match `^[A-Za-z0-9._-]{1,64}$`).
+
+A deployment policy is only as strong as the refs it names, so more rulesets protect them.
+Rulesets 3 and 4 have the same two bypass actors as `main` (repository admin role and App 2603676,
+`bypass_mode: always`):
+
+3. **`develop: restrict pushes #694`**: `update`, `deletion` and `non_fast_forward` on
+   `refs/heads/develop`. Pull requests merge through the admin path.
+4. **`tags: restrict release tags #694`**: `creation`, `update` and `deletion` on
+   `refs/tags/v*`, so only the release paths can create the tag that unlocks both
+   environments.
+5. **`develop: no deletion, no bypass (auto-delete guard)`** (added 2026-12-04): only the
+   `deletion` rule on `refs/heads/develop`, with NO bypass actors, the same pattern as ruleset 1
+   for `main`. The repository setting "Automatically delete head branches" is on since
+   2026-12-03, and it deletes a merged pull request's head branch whenever the merger can
+   bypass a deletion rule. The admin role bypasses ruleset 3, so a pull request with `develop`
+   as its head, merged by the admin, would have deleted `develop` (and GitHub retargets open
+   pull requests based on a deleted branch). Rulesets layer and the most restrictive applies, so
+   this one makes the deletion refused for everyone while the push bypass in ruleset 3 stays.
+   Never test it by deleting `develop`; read it back with `gh api
+   repos/agigante80/actual-mcp-server/rules/branches/develop`.
+
+Never delete either environment: it deletes the secrets in it, and a job naming a missing
+environment recreates it with no policy. To roll back after the secrets moved, restore the credentials first,
+then the code: re-add both repository secrets, clear the npm Trusted Publisher environment on
+npmjs.com, and only then revert the `environment:` lines. Known residuals:
+`GITHUB_TOKEN` write scopes (`packages: write` for GHCR, `contents: write`, `actions: write`)
+are requested by the workflow itself and no environment can withhold them (#864); the updater
+App token is present while `npm install` runs third-party lifecycle scripts (#863); and `mcp-publisher login
+github-oidc` has no environment binding on the registry side, so its protection is the
+`release` policy alone.
+
 ### Third-party GitHub Apps with write access (#693)
 
 The `coderabbitai` GitHub App is installed on this repository only ("Only select
@@ -563,11 +625,19 @@ narrows its behaviour, and `tests/unit/coderabbit_config.test.js` pins that narr
 
 - **No pushes.** Every finishing touch that commits or opens a branch (`unit_tests`, `autofix`,
   `fix_ci`, `resolve_merge_conflict`) is off. They are on by schema default, and a branch
-  pushed into the repository runs workflows from that branch.
+  pushed into the repository runs workflows from that branch. `simplify` (off by default) is
+  pinned off too, and the two lists that would make the app run an agent with instructions of
+  ours, `finishing_touches.custom` and `post_merge_actions`, are pinned empty.
 - **No approvals, no failing status.** `auto_approvals` is off, an author cannot ask for an
   approval, and `fail_commit_status` is false. A finding is input for the maintainer, never an
   authorisation decision.
 - **No automatic issue writes.** Issue enrichment and planning are off.
+- **One round per pull request.** `auto_review.auto_incremental_review` is false (#854), so a
+  push after the first review is not reviewed again by itself; the vendor default is on.
+- **No learnings.** `knowledge_base.opt_out` is true (#857). With learnings on (the vendor
+  default), anyone commenting on a pull request or issue could teach the app a rule that then
+  steers later reviews without appearing in this file. It also turns off issue and pull request
+  context; `code_guidelines` stays on, so `AGENTS.md` is still the review rule source.
 - **Two advisory checks.** Two custom pre-merge checks ("Tests cover the change" and "Docs
   cover the change", #727) run in `warning` mode: each result is a row in the pre-merge table of
   the app's Walkthrough comment (no check run of its own), and a failure blocks nothing. They run in a read-only sandbox, execute no test and push nothing, and their criteria

@@ -30,6 +30,9 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
+    # One outside round per pull request (ADR 0002): no automatic review of each later
+    # push. The vendor default is true; a `@coderabbitai review` comment still runs one.
+    auto_incremental_review: false
     # Outside pull requests target develop. The default branch (main) only moves in
     # a release and is always in scope for the app; nothing is opened against it.
     base_branches:
@@ -47,7 +50,7 @@ reviews:
   # (knowledge_base.code_guidelines), and tests/unit/contributor_docs.test.js keeps
   # those true. A copy of the rules here would be a second source nothing checks.
   # Nothing here may push a commit or a branch into the repository: a pushed branch
-  # runs workflows from that branch. All five are ON by schema default.
+  # runs workflows from that branch. Four are ON by schema default (simplify is off).
   finishing_touches:
     unit_tests:
       enabled: false
@@ -59,6 +62,11 @@ reviews:
       enabled: false
     simplify:
       enabled: false
+    # No custom recipes: each one is an agent run that can change the pull request branch.
+    custom: []
+  # No agent run after a merge either. Both lists are empty by schema default; they are
+  # written out so tests/unit/coderabbit_config.test.js can pin them.
+  post_merge_actions: []
   # The app never approves a pull request, and no author can ask it to.
   auto_approvals:
     enabled: false
@@ -108,12 +116,11 @@ chat:
   auto_reply: false
 
 knowledge_base:
+  # Learnings off: anyone can add one in a pull request or issue, and it would be a second
+  # source of review rules. This also turns off issue and pull request context.
+  opt_out: true
   code_guidelines:
     enabled: true
-  # Anyone commenting can teach the bot: a learning waits for the maintainer.
-  learnings:
-    scope: local
-    approval_delay: 30
 
 # Issue comments in this repository are messages between people only.
 issue_enrichment:

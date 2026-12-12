@@ -121,8 +121,9 @@ test.describe('Docker E2E - tool surface', () => {
     expect(ann('list_entities')?.readOnlyHint).toBe(true);
     expect(ann('manage_accounts')?.readOnlyHint).toBe(false);
     expect(ann('manage_accounts')?.destructiveHint).toBe(true);
-    // manage_budget_months only sets fields in place, so it is additive, not destructive.
-    expect(ann('manage_budget_months')?.destructiveHint).toBe(false);
+    // #841: apply_templates and run_cleanup overwrite budgeted amounts with no undo, so the tool is
+    // destructive as a whole, with the experimental feature on or off (the hint is static).
+    expect(ann('manage_budget_months')?.destructiveHint).toBe(true);
 
     // The default this server corrects 73 times out of 74: the spec defaults openWorldHint
     // to TRUE, and this server's domain is one Actual instance. Only bank sync, and
@@ -1818,6 +1819,69 @@ payee: payee.id,
     } finally {
       for (const n of [notes, okNotes]) {
         for (const id of await idsWithNotes(mcp, n)) await mcp.call('manage_transactions', { action: 'delete', id });
+      }
+    }
+  });
+
+  // #874: an update that sets another account's transfer payee on an unlinked row is refused when that
+  // account already has an unlinked row of the opposite amount within 7 days (upstream would add a
+  // second one); create_counterpart: true adds the row anyway. Both rows are made here and every row in
+  // either account is deleted at the end (the transfer row first, which takes its mirror with it).
+  test('manage_transactions update and update_batch - ERROR: a transfer payee that would duplicate an existing row is refused, create_counterpart adds it (#874)', async ({ mcp, makeAccount }) => {
+    const accountA = await makeAccount();
+    const accountB = await makeAccount();
+    const transferPayee = await transferPayeeOf(mcp, accountB.id);
+    const rowsIn = async (accountId: string) => {
+      const out = await mcp.call('run_query', { query: `SELECT id, payee, transfer_id FROM transactions WHERE account = '${accountId}'` });
+      return (Array.isArray(out) ? out : (out?.data ?? out?.result?.data ?? [])) as any[];
+    };
+    const notesA = `E2E-Dup874-A-${uniqueSuffix()}`;
+    const notesB = `E2E-Dup874-B-${uniqueSuffix()}`;
+    const notesFar = `E2E-Dup874-Far-${uniqueSuffix()}`;
+    const notesC = `E2E-Dup874-C-${uniqueSuffix()}`;
+    try {
+      await mcp.call('manage_transactions', { action: 'create', account: accountA.id, date: '2018-08-01', amount: -4321, notes: notesA });
+      await mcp.call('manage_transactions', { action: 'create', account: accountB.id, date: '2018-08-03', amount: 4321, notes: notesB });
+      // 9 days out: outside the 7 day window, so it must not be counted (a window that drops $lte would list it).
+      await mcp.call('manage_transactions', { action: 'create', account: accountB.id, date: '2018-08-10', amount: 4321, notes: notesFar });
+      // An unrelated row that the batch updates after the refused item, to show the batch goes on.
+      await mcp.call('manage_transactions', { action: 'create', account: accountA.id, date: '2018-08-01', amount: -11, notes: notesC });
+      const [rowA] = await idsWithNotes(mcp, notesA);
+      const [rowB] = await idsWithNotes(mcp, notesB);
+      const [rowFar] = await idsWithNotes(mcp, notesFar);
+      const [rowC] = await idsWithNotes(mcp, notesC);
+      expect(rowA && rowB && rowFar && rowC, 'every seeded row exists').toBeTruthy();
+      const idsInB = async () => (await rowsIn(accountB.id)).map((r: any) => r.id).sort();
+      const expected = `Account "${accountB.id}" already has 1 unlinked transaction(s) of 4321 within 7 days of 2018-08-01: ${rowB} on 2018-08-03. Setting this transfer payee would add a new row there and duplicate it. Nothing was changed. To add the new row anyway, pass create_counterpart: true.`;
+
+      const single = await refusal(() => mcp.call('manage_transactions', { action: 'update', id: rowA, payee: transferPayee }));
+      expect(single).toContain(expected);
+      expect(single).not.toContain(rowFar);
+      expect(await idsInB(), 'a refused update adds no row').toEqual([rowB, rowFar].sort());
+      expect((await rowsIn(accountA.id)).find((r: any) => r.id === rowA)?.payee ?? null).toBeNull();
+
+      const batch = (await mcp.call('manage_transactions', { action: 'update_batch', updates: [
+        { id: rowA, fields: { payee: transferPayee } },
+        { id: rowC, fields: { amount: -12 } },
+      ] })) as any;
+      expect(batch.successCount).toBe(1);
+      expect(batch.failed).toHaveLength(1);
+      expect(batch.failed?.[0]?.id).toBe(rowA);
+      expect(String(batch.failed?.[0]?.error)).toContain(expected);
+      expect(await idsInB(), 'a refused batch item adds no row').toEqual([rowB, rowFar].sort());
+      const amountC = await mcp.call('run_query', { query: `SELECT amount FROM transactions WHERE id = '${rowC}'` });
+      const cRows = (Array.isArray(amountC) ? amountC : (amountC?.data ?? amountC?.result?.data ?? [])) as any[];
+      expect(cRows[0]?.amount, 'the item after the refused one is applied').toBe(-12);
+
+      await mcp.call('manage_transactions', { action: 'update', id: rowA, payee: transferPayee, create_counterpart: true });
+      const updated = (await rowsIn(accountA.id)).find((r: any) => r.id === rowA);
+      expect(updated?.payee).toBe(transferPayee);
+      expect(updated?.transfer_id, 'the opted-in update links a new row').toBeTruthy();
+      expect(await idsInB()).toEqual([rowB, rowFar, updated.transfer_id].sort());
+    } finally {
+      for (const id of await idsWithNotes(mcp, notesA)) await mcp.call('manage_transactions', { action: 'delete', id }).catch(() => undefined); // the mirror may share the notes and go with it
+      for (const acct of [accountA.id, accountB.id]) {
+        for (const r of await rowsIn(acct)) await mcp.call('manage_transactions', { action: 'delete', id: r.id });
       }
     }
   });
@@ -5102,6 +5166,177 @@ test.describe('Docker E2E - compact manage_categories (#676)', () => {
     expect((await mcp.call('list_entities', { type: 'note', id: category.id }))?.note).toBe('cat-note-676');
   });
 
+  // #840: experimental feature budget_automations. Published only when MCP_EXPERIMENTAL names it
+  // (tests/e2e/compose.yaml does), so the rows FAIL on a server that does not publish the action.
+  test('list_entities category_automations - a note-managed category returns its directive lines (#840)', async ({ mcp, makeCategory, cleanup }) => {
+    const entity = (await mcp.listTools()).find((t: any) => t.name === 'list_entities');
+    // The E2E stack sets MCP_EXPERIMENTAL=budget_automations (tests/e2e/compose.yaml). A missing type is a
+    // failure, not a skip: a skip would let this row stop running without anyone noticing.
+    expect(entity?.inputSchema?.properties?.type?.enum, 'the E2E stack must enable budget_automations').toContain('category_automations');
+    const category = await makeCategory();
+    cleanup.add(CLEANUP_ORDER.note, `note ${category.id}`, async () => {
+      await mcp.call('manage_categories', { action: 'set_note', id: category.id, note: '' }).catch(() => undefined);
+    });
+    await mcp.call('manage_categories', { action: 'set_note', id: category.id, note: 'Rent\npay #template 50' });
+    const data = await mcp.call('list_entities', { type: 'category_automations', category_id: category.id });
+    expect(data?.source).toBe('notes');
+    expect(data?.noteDirectives).toEqual(['#template 50']);
+    await mcp.call('manage_categories', { action: 'set_note', id: category.id, note: '' });
+    const cleared = await mcp.call('list_entities', { type: 'category_automations', category_id: category.id });
+    expect(cleared?.noteDirectives).toEqual([]);
+  });
+
+  test('list_entities category_automations - ERROR: an unknown id and a missing category_id are refused (#840)', async ({ mcp }) => {
+    const entity = (await mcp.listTools()).find((t: any) => t.name === 'list_entities');
+    // The E2E stack sets MCP_EXPERIMENTAL=budget_automations (tests/e2e/compose.yaml). A missing type is a
+    // failure, not a skip: a skip would let this row stop running without anyone noticing.
+    expect(entity?.inputSchema?.properties?.type?.enum, 'the E2E stack must enable budget_automations').toContain('category_automations');
+    expect(await refusal(() => mcp.call('list_entities', { type: 'category_automations', category_id: '00000000-0000-4000-8000-000000000000' }))).toMatch(/not found/i);
+    expect(await refusal(() => mcp.call('list_entities', { type: 'category_automations' }))).toMatch(/category_id/);
+  });
+
+  // #841: the experimental template writes, part of budget_automations. They need the Goal templates
+  // setting ON in the budget: tests/e2e/enable-goal-templates.mjs sets it on the Actual server during
+  // the bootstrap, before the MCP container downloads the budget. Every row below FAILS (an expect), never
+  // skips, when the stack does not publish the actions.
+  const budgetedAmount = async (mcp: any, id: string) => {
+    const month = await mcp.call('list_budget_months', { month: currentMonth() });
+    return ((month?.categoryGroups ?? []) as any[]).flatMap((g: any) => g?.categories ?? []).find((c: any) => c?.id === id)?.budgeted;
+  };
+  const expectTemplateActions = async (mcp: any) => {
+    const tool = (await mcp.listTools()).find((t: any) => t.name === 'manage_budget_months');
+    expect(tool?.inputSchema?.properties?.action?.enum, 'the E2E stack must enable budget_automations').toEqual(expect.arrayContaining(['apply_templates', 'run_cleanup']));
+  };
+
+  test('manage_budget_months apply_templates - a #template note sets only the named category (#841)', async ({ mcp, makeCategory, cleanup }) => {
+    await expectTemplateActions(mcp);
+    const category = await makeCategory();
+    cleanup.add(CLEANUP_ORDER.budgetHold, `restore budget of category ${category.id}`, async () => {
+      await mcp.call('manage_budget_months', { action: 'set_amount', month: currentMonth(), category_id: category.id, amount: 0 }).catch(() => undefined);
+    });
+    cleanup.add(CLEANUP_ORDER.note, `note ${category.id}`, async () => {
+      await mcp.call('manage_categories', { action: 'set_note', id: category.id, note: '' }).catch(() => undefined);
+    });
+    await mcp.call('manage_categories', { action: 'set_note', id: category.id, note: '#template 50' });
+    const res = await mcp.call('manage_budget_months', { action: 'apply_templates', month: currentMonth(), category_id: category.id, overwrite: true });
+    expect(res?.month).toBe(currentMonth());
+    expect(res?.verified).toBe(true);
+    expect(res?.changes).toEqual([{ categoryId: category.id, name: category.name, before: 0, after: 5000 }]);
+    expect(await budgetedAmount(mcp, category.id)).toBe(5000);
+  });
+
+  test('manage_budget_months apply_templates and run_cleanup - ERROR: out-of-range month, category without overwrite, foreign field and unknown category are refused (#841)', async ({ mcp }) => {
+    await expectTemplateActions(mcp);
+    const zero = '00000000-0000-4000-8000-000000000000';
+    expect(await refusal(() => mcp.call('manage_budget_months', { action: 'apply_templates', month: '1899-01' }))).toMatch(/outside this budget's range/);
+    expect(await refusal(() => mcp.call('manage_budget_months', { action: 'run_cleanup', month: '1899-01' }))).toMatch(/outside this budget's range/);
+    expect(await refusal(() => mcp.call('manage_budget_months', { action: 'apply_templates', month: currentMonth(), category_id: zero }))).toMatch(/overwrite: true/);
+    expect(await refusal(() => mcp.call('manage_budget_months', { action: 'apply_templates', month: currentMonth(), category_id: zero, overwrite: true }))).toMatch(/not found/i);
+    expect(await refusal(() => mcp.call('manage_budget_months', { action: 'run_cleanup', month: currentMonth(), category_id: zero }))).toMatch(/category_id/);
+    expect(await refusal(() => mcp.call('manage_budget_months', { action: 'run_cleanup' }))).toMatch(/month/);
+  });
+
+  test('manage_budget_months run_cleanup - runs on the test budget and reports the verified re-read (#841)', async ({ mcp }) => {
+    await expectTemplateActions(mcp);
+    // The fixture budget carries no #cleanup directives, but upstream cleanup also covers any overspent
+    // category that does not roll over, and other rows may have left one. So the row cannot pin
+    // `changes` to []: it pins that the re-read settled and that every reported change is a real one.
+    const res = await mcp.call('manage_budget_months', { action: 'run_cleanup', month: currentMonth() });
+    expect(res?.month).toBe(currentMonth());
+    expect(res?.verified).toBe(true);
+    expect(Array.isArray(res?.changes)).toBe(true);
+    for (const change of res.changes as any[]) {
+      expect(typeof change?.categoryId).toBe('string');
+      expect(Number.isInteger(change?.before) && Number.isInteger(change?.after)).toBe(true);
+      expect(change.after).not.toBe(change.before);
+    }
+    // A second run right after has nothing left to move.
+    const again = await mcp.call('manage_budget_months', { action: 'run_cleanup', month: currentMonth() });
+    expect(again?.verified).toBe(true);
+    expect(again?.changes).toEqual([]);
+  });
+
+  // #842: the automations save, part of budget_automations. It needs BOTH editor settings ON in the budget
+  // (tests/e2e/enable-goal-templates.mjs seeds them). Every row FAILS, never skips, when the action is absent.
+  const expectSetAutomations = async (mcp: any) => {
+    const tool = (await mcp.listTools()).find((t: any) => t.name === 'manage_categories');
+    expect(tool?.inputSchema?.properties?.action?.enum, 'the E2E stack must enable budget_automations').toContain('set_automations');
+  };
+  const PERIODIC_5000 = { type: 'periodic', amount: 5000, period: { period: 'month', amount: 1 }, starting: '2026-01-01' };
+
+  test('manage_categories set_automations - a saved periodic automation is read back and applied (#842)', async ({ mcp, makeCategory, cleanup }) => {
+    await expectSetAutomations(mcp);
+    const category = await makeCategory();
+    cleanup.add(CLEANUP_ORDER.budgetHold, `restore budget of category ${category.id}`, async () => {
+      await mcp.call('manage_budget_months', { action: 'set_amount', month: currentMonth(), category_id: category.id, amount: 0 }).catch(() => undefined);
+    });
+    cleanup.add(CLEANUP_ORDER.note, `automations of ${category.id}`, async () => {
+      await mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [] }).catch(() => undefined);
+    });
+    const saved = await mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [PERIODIC_5000] });
+    expect(saved?.verified).toBe(true);
+    expect(saved?.source).toBe('ui');
+    const read = await mcp.call('list_entities', { type: 'category_automations', category_id: category.id });
+    expect(read?.source).toBe('ui');
+    expect(read?.automations?.[0]?.amount).toBe(5000);
+    const applied = await mcp.call('manage_budget_months', { action: 'apply_templates', month: currentMonth(), category_id: category.id, overwrite: true });
+    expect(applied?.changes).toEqual([expect.objectContaining({ categoryId: category.id, before: 0, after: 5000 })]);
+    expect(await budgetedAmount(mcp, category.id), 'the applied amount is stored').toBe(5000);
+  });
+
+  // #847: a schedule entry is stored with its id, so a rename keeps it; a deleted schedule marks it.
+  test('list_entities category_automations - a schedule entry survives a rename and is marked once the schedule is deleted (#847)', async ({ mcp, makeCategory, makeSchedule, cleanup }) => {
+    await expectSetAutomations(mcp);
+    const category = await makeCategory();
+    const schedule = await makeSchedule();
+    cleanup.add(CLEANUP_ORDER.note, `automations of ${category.id}`, async () => {
+      await mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [] }).catch(() => undefined);
+    });
+    const read = async () => (await mcp.call('list_entities', { type: 'category_automations', category_id: category.id }))?.automations?.[0];
+    await mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [{ type: 'schedule', scheduleId: schedule.id }] });
+    const healthy = await read();
+    expect(healthy).toMatchObject({ type: 'schedule', scheduleId: schedule.id, name: schedule.name });
+    expect(healthy, 'a resolving entry carries no marker').not.toHaveProperty('scheduleMissing');
+    await mcp.call('manage_schedules', { action: 'update', id: schedule.id, name: `${schedule.name}-renamed` });
+    const listed = await mcp.call('list_entities', { type: 'schedule' });
+    const all: any[] = listed?.schedules ?? listed?.result?.schedules ?? (Array.isArray(listed) ? listed : []);
+    expect(all.find((s: any) => s.id === schedule.id)?.name, 'the rename landed').toBe(`${schedule.name}-renamed`);
+    expect(await read(), 'the id still resolves after a rename').not.toHaveProperty('scheduleMissing');
+    await mcp.call('manage_schedules', { action: 'delete', id: schedule.id });
+    expect((await read())?.scheduleMissing, 'a deleted schedule marks the entry').toBe(true);
+  });
+
+  test('manage_categories set_automations - a note-managed category needs confirm_note_switch (#842)', async ({ mcp, makeCategory, cleanup }) => {
+    await expectSetAutomations(mcp);
+    const category = await makeCategory();
+    cleanup.add(CLEANUP_ORDER.budgetHold, `restore budget of category ${category.id}`, async () => {
+      await mcp.call('manage_budget_months', { action: 'set_amount', month: currentMonth(), category_id: category.id, amount: 0 }).catch(() => undefined);
+    });
+    cleanup.add(CLEANUP_ORDER.note, `note and automations of ${category.id}`, async () => {
+      await mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [] }).catch(() => undefined);
+      await mcp.call('manage_categories', { action: 'set_note', id: category.id, note: '' }).catch(() => undefined);
+    });
+    await mcp.call('manage_categories', { action: 'set_note', id: category.id, note: '#template 50' });
+    const seven = { ...PERIODIC_5000, amount: 7000 };
+    expect(await refusal(() => mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [seven] }))).toMatch(/confirm_note_switch/);
+    const saved = await mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [seven], confirm_note_switch: true });
+    expect(saved?.source).toBe('ui');
+    const applied = await mcp.call('manage_budget_months', { action: 'apply_templates', month: currentMonth(), category_id: category.id, overwrite: true });
+    expect(applied?.changes).toEqual([expect.objectContaining({ categoryId: category.id, before: 0, after: 7000 })]);
+    expect(await budgetedAmount(mcp, category.id), 'the applied amount is stored').toBe(7000);
+  });
+
+  test('manage_categories set_automations - ERROR: unknown category, unknown type, two limits and a source field are refused (#842)', async ({ mcp, makeCategory }) => {
+    await expectSetAutomations(mcp);
+    const category = await makeCategory();
+    const zero = '00000000-0000-4000-8000-000000000000';
+    const limit = { type: 'limit', amount: 100, period: 'monthly' };
+    expect(await refusal(() => mcp.call('manage_categories', { action: 'set_automations', id: zero, automations: [] }))).toMatch(/not found/i);
+    expect(await refusal(() => mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [{ type: 'nope' }] }))).toMatch(/type/);
+    expect(await refusal(() => mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [limit, limit] }))).toMatch(/only one limit/);
+    expect(await refusal(() => mcp.call('manage_categories', { action: 'set_automations', id: category.id, automations: [], source: 'notes' }))).toMatch(/Unrecognized|source/);
+  });
+
   test('manage_categories - ERROR: missing entity, missing group_id, hidden on a category and an empty update', async ({ mcp }) => {
     const id = '00000000-0000-4000-8000-000000000000';
     expect(await refusal(() => mcp.call('manage_categories', { action: 'create', name: 'x' }))).toMatch(/entity/);
@@ -6432,6 +6667,51 @@ test.describe('legacy smoke (MCP_TOOL_SURFACE=all)', () => {
     }
   });
 
+  // #874: the legacy update tools refuse a transfer payee that would duplicate an existing row in the
+  // other account, and create_counterpart: true adds the row anyway.
+  test('actual_transactions_update and _update_batch - ERROR: a transfer payee that would duplicate an existing row is refused, create_counterpart adds it (#874)', async ({ mcp, makeAccount }) => {
+    const accountA = await makeAccount();
+    const accountB = await makeAccount();
+    const all = (await mcp.call('list_entities', { type: 'payee' })) as any;
+    const list = (Array.isArray(all) ? all : (all?.payees ?? all?.result ?? [])) as any[];
+    const transferPayee = list.find((p: any) => p?.transfer_acct === accountB.id)?.id;
+    expect(transferPayee, 'the transfer payee of the account').toBeTruthy();
+    const rowsOf = async (query: string) => {
+      const out = await mcp.call('run_query', { query });
+      return (Array.isArray(out) ? out : (out?.data ?? out?.result?.data ?? [])) as any[];
+    };
+    const rowsIn = (accountId: string) => rowsOf(`SELECT id, payee, transfer_id FROM transactions WHERE account = '${accountId}'`);
+    const notesA = `E2E-LegacyDup874-A-${uniqueSuffix()}`;
+    const notesB = `E2E-LegacyDup874-B-${uniqueSuffix()}`;
+    try {
+      await mcp.call('actual_transactions_create', { account: accountA.id, date: '2018-08-01', amount: -4321, notes: notesA });
+      await mcp.call('actual_transactions_create', { account: accountB.id, date: '2018-08-08', amount: 4321, notes: notesB });
+      const rowA = (await rowsOf(`SELECT id FROM transactions WHERE notes = '${notesA}'`))[0]?.id;
+      const rowB = (await rowsOf(`SELECT id FROM transactions WHERE notes = '${notesB}'`))[0]?.id;
+      expect(rowA && rowB, 'both seeded rows exist').toBeTruthy();
+      // 2018-08-08 is the inclusive 7-day edge.
+      const expected = `Account "${accountB.id}" already has 1 unlinked transaction(s) of 4321 within 7 days of 2018-08-01: ${rowB} on 2018-08-08.`;
+
+      const single = await refusal(() => mcp.call('actual_transactions_update', { id: rowA, fields: { payee: transferPayee } }));
+      expect(single).toContain(expected);
+      expect(single).toContain('pass create_counterpart: true');
+      const batch = (await mcp.call('actual_transactions_update_batch', { updates: [{ id: rowA, fields: { payee: transferPayee } }] })) as any;
+      expect(batch.successCount).toBe(0);
+      expect(String(batch.failed?.[0]?.error)).toContain(expected);
+      expect((await rowsIn(accountB.id)).map((r: any) => r.id), 'a refused update adds no row').toEqual([rowB]);
+
+      await mcp.call('actual_transactions_update', { id: rowA, fields: { payee: transferPayee }, create_counterpart: true });
+      const updated = (await rowsIn(accountA.id)).find((r: any) => r.id === rowA);
+      expect(updated?.payee).toBe(transferPayee);
+      expect((await rowsIn(accountB.id)).map((r: any) => r.id).sort()).toEqual([rowB, updated?.transfer_id].sort());
+    } finally {
+      for (const r of await rowsOf(`SELECT id FROM transactions WHERE notes = '${notesA}'`)) await mcp.call('manage_transactions', { action: 'delete', id: r.id }).catch(() => undefined); // the mirror may share the notes and go with it
+      for (const acct of [accountA.id, accountB.id]) {
+        for (const r of await rowsIn(acct)) await mcp.call('manage_transactions', { action: 'delete', id: r.id });
+      }
+    }
+  });
+
   test('actual_payees_get - lists a seeded payee', async ({ mcp, makePayee }) => {
     const payee = await makePayee();
     const payees = (await mcp.call('actual_payees_get')) as any[];
@@ -6630,6 +6910,86 @@ test.describe('legacy smoke (MCP_TOOL_SURFACE=all)', () => {
     const data = await mcp.call('actual_notes_get', { id: 'budget-1970-01' });
     expect(typeof data?.found).toBe('boolean');
     expect(typeof data?.id).toBe('string');
+  });
+
+  // #840: the legacy tool behind list_entities category_automations; published only with MCP_EXPERIMENTAL.
+  test('actual_categories_get_automations - reads a note-managed category and refuses an unknown id (#840)', async ({ mcp, makeCategory, cleanup }) => {
+    const names = (await mcp.listTools()).map((t: any) => t.name);
+    // A failure, not a skip: the E2E stack enables the feature (tests/e2e/compose.yaml).
+    expect(names, 'the E2E stack must enable budget_automations').toContain('actual_categories_get_automations');
+    const category = await makeCategory();
+    cleanup.add(CLEANUP_ORDER.note, `note ${category.id}`, async () => {
+      await mcp.call('manage_categories', { action: 'set_note', id: category.id, note: '' }).catch(() => undefined);
+    });
+    await mcp.call('manage_categories', { action: 'set_note', id: category.id, note: '#template 50' });
+    const data = await mcp.call('actual_categories_get_automations', { categoryId: category.id });
+    expect(data?.source).toBe('notes');
+    expect(data?.noteDirectives).toEqual(['#template 50']);
+    expect(await refusal(() => mcp.call('actual_categories_get_automations', { categoryId: '00000000-0000-4000-8000-000000000000' }))).toMatch(/not found/i);
+  });
+
+  // #841: the legacy tools behind apply_templates and run_cleanup; published only with MCP_EXPERIMENTAL.
+  test('actual_budgets_apply_templates and actual_budgets_run_cleanup - apply one category, refuse a bad month (#841)', async ({ mcp, makeCategory, cleanup }) => {
+    const names = (await mcp.listTools()).map((t: any) => t.name);
+    expect(names, 'the E2E stack must enable budget_automations').toEqual(expect.arrayContaining(['actual_budgets_apply_templates', 'actual_budgets_run_cleanup']));
+    const category = await makeCategory();
+    cleanup.add(CLEANUP_ORDER.budgetHold, `restore budget of category ${category.id}`, async () => {
+      await mcp.call('actual_budgets_set_amount', { month: currentMonth(), categoryId: category.id, amount: 0 }).catch(() => undefined);
+    });
+    cleanup.add(CLEANUP_ORDER.note, `note ${category.id}`, async () => {
+      await mcp.call('actual_notes_update', { id: category.id, note: '' }).catch(() => undefined);
+    });
+    await mcp.call('actual_notes_update', { id: category.id, note: '#template 50' });
+    const applied = await mcp.call('actual_budgets_apply_templates', { month: currentMonth(), categoryId: category.id, overwrite: true });
+    expect(applied?.verified).toBe(true);
+    expect(applied?.changes).toEqual([{ categoryId: category.id, name: category.name, before: 0, after: 5000 }]);
+    expect(await refusal(() => mcp.call('actual_budgets_apply_templates', { month: '1899-01' }))).toMatch(/outside this budget's range/);
+    expect(await refusal(() => mcp.call('actual_budgets_apply_templates', { month: currentMonth(), categoryId: category.id }))).toMatch(/overwrite/);
+    const cleaned = await mcp.call('actual_budgets_run_cleanup', { month: currentMonth() });
+    expect(typeof cleaned?.verified).toBe('boolean');
+    expect(await refusal(() => mcp.call('actual_budgets_run_cleanup', { month: '1899-01' }))).toMatch(/outside this budget's range/);
+  });
+
+  // #842: the legacy tool behind manage_categories set_automations; published only with MCP_EXPERIMENTAL.
+  test('actual_categories_set_automations - saves and reads back, refuses an unknown id and an unconfirmed note switch (#842)', async ({ mcp, makeCategory, cleanup }) => {
+    const names = (await mcp.listTools()).map((t: any) => t.name);
+    expect(names, 'the E2E stack must enable budget_automations').toContain('actual_categories_set_automations');
+    const category = await makeCategory();
+    cleanup.add(CLEANUP_ORDER.note, `note and automations of ${category.id}`, async () => {
+      await mcp.call('actual_categories_set_automations', { categoryId: category.id, automations: [] }).catch(() => undefined);
+      await mcp.call('actual_notes_update', { id: category.id, note: '' }).catch(() => undefined);
+    });
+    // First, while the category is still note-managed: the save is refused until confirmed.
+    await mcp.call('actual_notes_update', { id: category.id, note: '#template 50' });
+    expect(await refusal(() => mcp.call('actual_categories_set_automations', { categoryId: category.id, automations: [{ type: 'goal', amount: 100000 }] }))).toMatch(/confirmNoteSwitch/);
+    const saved = await mcp.call('actual_categories_set_automations', { categoryId: category.id, automations: [{ type: 'goal', amount: 100000 }], confirmNoteSwitch: true });
+    expect(saved?.verified).toBe(true);
+    const read = await mcp.call('actual_categories_get_automations', { categoryId: category.id });
+    expect(read?.source).toBe('ui');
+    expect(read?.automations?.[0]?.amount).toBe(100000);
+    expect(await refusal(() => mcp.call('actual_categories_set_automations', { categoryId: '00000000-0000-4000-8000-000000000000', automations: [] }))).toMatch(/not found/i);
+    const cleared = await mcp.call('actual_categories_set_automations', { categoryId: category.id, automations: [] });
+    expect(cleared?.verified, 'a clear reads back as verified').toBe(true);
+    expect(cleared?.automations).toEqual([]);
+  });
+
+  // #847: the legacy read marks a schedule entry whose schedule is gone; a healthy one is unmarked.
+  test('actual_categories_get_automations - a schedule entry is marked scheduleMissing once its schedule is deleted (#847)', async ({ mcp, makeCategory, makeSchedule, cleanup }) => {
+    const names = (await mcp.listTools()).map((t: any) => t.name);
+    expect(names, 'the E2E stack must enable budget_automations').toContain('actual_categories_set_automations');
+    const category = await makeCategory();
+    const schedule = await makeSchedule();
+    cleanup.add(CLEANUP_ORDER.note, `automations of ${category.id}`, async () => {
+      await mcp.call('actual_categories_set_automations', { categoryId: category.id, automations: [] }).catch(() => undefined);
+    });
+    await mcp.call('actual_categories_set_automations', { categoryId: category.id, automations: [{ type: 'schedule', name: schedule.name }] });
+    const healthy = (await mcp.call('actual_categories_get_automations', { categoryId: category.id }))?.automations?.[0];
+    expect(healthy).toMatchObject({ type: 'schedule', scheduleId: schedule.id, name: schedule.name });
+    expect(healthy, 'a resolving entry carries no marker').not.toHaveProperty('scheduleMissing');
+    await mcp.call('actual_schedules_delete', { id: schedule.id });
+    const broken = (await mcp.call('actual_categories_get_automations', { categoryId: category.id }))?.automations?.[0];
+    expect(broken?.scheduleMissing, 'a deleted schedule marks the entry').toBe(true);
+    expect(await refusal(() => mcp.call('actual_categories_set_automations', { categoryId: category.id, automations: [broken] })), 'saving it back while the schedule is gone is refused').toMatch(/not found/i);
   });
 
   test('actual_entities_search - finds a seeded payee and returns nothing for a nonsense query', async ({ mcp, makePayee }) => {

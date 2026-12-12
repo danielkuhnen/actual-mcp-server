@@ -73,13 +73,19 @@ const {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 } = api as any;
 import { EventEmitter } from 'events';
+import { parseEditorAutomations, parseJsonColumn, shapeCategoryAutomations, templateSource, toStoredAutomations, PERCENTAGE_SOURCES, type EditorAutomations, type NoteAutomations } from './schemas/automations.js';
 import observability from '../observability.js';
 import { retry, isRetryableError, isRateLimitError } from './retry.js';
 import { withOpTimeout, runAbandonable, assertOperationLive } from './opTimeout.js';
 import { markInitFailure } from './init-failure.js';
 import { MAX_BUDGET_AMOUNT_CENTS } from './budget-limits.js';
 import { incomeSetAmountRefusal, incomeTransferRefusal, isTrackingBudgetMonth } from './actual-adapter/budget-income.js';
-import { ConflictRefusal, LockedRefusal, NotFoundRefusal, OutOfRangeRefusal, constraintErrorMsg, errorLogFields, isPreflightRefusal } from './errors.js';
+import {
+  AUTOMATIONS_UI_DISABLED_MESSAGE, DEFAULT_SETTLE, GOAL_TEMPLATES_DISABLED_MESSAGE, GOAL_TEMPLATES_FLAG, GOAL_TEMPLATES_UI_FLAG, KNOWN_APPLY_REPLIES, NOTE_SWITCH_MESSAGE, PERCENTAGE_SOURCE_MESSAGE, UNNAMED_SCHEDULE_MESSAGE, canonicalJson, readUntilMatches, KNOWN_CLEANUP_REPLIES, TRACKING_BUDGET_MESSAGE,
+  assertMonthInRange, diffMonthRows, isFlagOn, matchingCheckEntries, monthCategoryRows, readReply, readUntilSettled, templateCheckMessage,
+  type BudgetChange,
+} from './actual-adapter/budget-templates.js';
+import { ConflictRefusal, FeatureDisabledRefusal, LockedRefusal, NoDefaultBudgetRefusal, NotFoundRefusal, OutOfRangeRefusal, UpstreamReportedError, constraintErrorMsg, errorLogFields, isPreflightRefusal } from './errors.js';
 
 // #800: every raw WRITE binding refuses to run once its operation was abandoned after the write
 // timeout (see opTimeout.ts). One chokepoint at the binding, so no tool or adapter call site
@@ -133,7 +139,8 @@ import { findMatchingRule, type RuleCondition } from './rule-matching.js';
 import logger from '../logger.js';
 import { checkServerVersionOnce } from './server-version-guard.js';
 import config from '../config.js';
-import { formatBudgetRegistrySummary, logSafeOrigin, parseBudgetRegistry, summarizeBudgetRegistry, type BudgetConfig, type BudgetRegistrySummary } from './budget-registry.js';
+import { budgetRegistry, getDefaultBudget } from './actual-adapter/configured-budgets.js';
+import { formatBudgetRegistrySummary, logSafeOrigin, summarizeBudgetRegistry, type BudgetConfig, type BudgetRegistrySummary } from './budget-registry.js';
 import { getPreferredBudgetSyncId, setPreferredBudgetSyncId, pickAllowedPreferredBudget } from './budget-preference-store.js';
 import { requestContext, type RequestStore } from './requestContext.js';
 import { connectionPool } from './ActualConnectionPool.js';
@@ -143,19 +150,11 @@ import { listRemoteBudgetFiles } from './remoteBudgetFiles.js';
 import { withApiLock } from './apiLock.js';
 import { loadBudgetTracked, importBudgetTracked } from './budgetLoader.js';
 
-/**
- * Budget registry — all budgets configured via ACTUAL_* and BUDGET_n_* env vars.
- * Built once at startup; used by every withActualApi call.
- */
-const budgetRegistry = parseBudgetRegistry(process.env, {
-  serverUrl: config.ACTUAL_SERVER_URL,
-  password: config.ACTUAL_PASSWORD,
-  syncId: config.ACTUAL_BUDGET_SYNC_ID,
-  encryptionPassword: config.ACTUAL_BUDGET_PASSWORD,
-});
-
 setLoginsSpanServers(
-  new Set([...budgetRegistry.values()].map((b) => JSON.stringify([b.serverUrl, b.password || '']))).size > 1,
+  new Set([
+    JSON.stringify([config.ACTUAL_SERVER_URL, config.ACTUAL_PASSWORD]),
+    ...[...budgetRegistry.values()].map(b => JSON.stringify([b.serverUrl, b.password || ''])),
+  ]).size > 1,
 );
 
 // #621: counts and schemes only; budget names and server hosts stay out of the startup log.
@@ -290,7 +289,7 @@ function getActiveBudgetConfig(): BudgetConfig {
   // _resolveSessionId is declared below; function declarations hoist so this
   // call works at runtime. If we're not in any requestContext.run scope (stdio,
   // startup health checks), sessionId is undefined and we fall back to the
-  // env-default budget (first registry entry).
+  // explicitly configured default, when one exists.
   const store = requestContext.getStore();
   const sessionId = store?.sessionId;
   const discovered = config.AUTH_BUDGET_DISCOVERY ? store?.discoveredBudgets : undefined;
@@ -316,15 +315,19 @@ function getActiveBudgetConfig(): BudgetConfig {
     );
     if (preferred) return preferred;
     const configured = selectable.find(isConfiguredBudget);
-    if (configured) return configured;
+    if (config.ACTUAL_BUDGET_SYNC_ID && configured) return configured;
 
     // Count permitted files before removing encrypted or configured rows. Another
     // owner's share must not become the default just because it is the only usable file.
     const allowed = new Set(store.allowedBudgets);
-    const permitted = discovered.filter(file => allowed.has(file.syncId));
-    if (permitted.length === 1 && selectable.length === 1) return selectable[0];
+    const permitted = new Set(discovered.filter(file => allowed.has(file.syncId)).map(file => file.syncId));
+    const first = selectable[0];
+    // Multiple names for one file still describe a single target. Aliases pointing at
+    // different servers require an explicit selection even when the Sync ID matches.
+    if (permitted.size === 1 && first && permitted.has(first.syncId) &&
+        selectable.every(entry => entry.syncId === first.syncId && entry.serverUrl === first.serverUrl)) return first;
     // The default sentinel preserves connection-free listing. The live ACL refuses its use.
-    return [...budgetRegistry.values()][0];
+    return getDefaultBudget();
   }
 
   if (sessionId) {
@@ -354,11 +357,11 @@ function getActiveBudgetConfig(): BudgetConfig {
   // recomputes the same answer from the same list.
   const values = [...budgetRegistry.values()];
   const restricting = restrictingAllowList(store?.allowedBudgets);
-  if (restricting) {
+  if (config.ACTUAL_BUDGET_SYNC_ID && restricting) {
     const permitted = values.find(b => restricting.includes(b.syncId));
     if (permitted) return permitted;
   }
-  return values[0];
+  return getDefaultBudget();
 }
 
 /**
@@ -376,9 +379,14 @@ function getActiveBudgetConfig(): BudgetConfig {
  *
  * Shape credit: @jospaquim (PR #569).
  */
-export function initialBudgetForSession(sessionId: string): BudgetConfig {
+export function initialBudgetForSession(sessionId: string): BudgetConfig | undefined {
   const store = requestContext.getStore() ?? {};
-  return requestContext.run({ ...store, sessionId }, () => getActiveBudgetConfig());
+  try {
+    return requestContext.run({ ...store, sessionId }, getActiveBudgetConfig);
+  } catch (err) {
+    if (err instanceof NoDefaultBudgetRefusal) return undefined;
+    throw err;
+  }
 }
 
 /**
@@ -753,7 +761,15 @@ function _enforceBudgetAcl(toolName?: string): void {
   const allowedBudgets = restrictedAllowedBudgets(toolName);
   if (!allowedBudgets) return;
 
-  const target = getActiveBudgetConfig();
+  let target: BudgetConfig;
+  try {
+    target = getActiveBudgetConfig();
+  } catch (err) {
+    if (err instanceof NoDefaultBudgetRefusal && lockedBudgets().length && !requestBudgets().length) {
+      throw activeBudgetRefusal();
+    }
+    throw err;
+  }
   if (!allowedBudgets.includes(target.syncId) ||
       (config.AUTH_BUDGET_DISCOVERY && requestContext.getStore()?.discoveredBudgets &&
        !requestBudgets().some(entry => entry.syncId === target.syncId))) {
@@ -947,8 +963,19 @@ export async function withActualApi<T>(rawOperation: () => Promise<T>): Promise<
  * Pattern source: `processWriteQueue` already uses `api.sync()` between writes
  * within a batch (without shutdown), so this is the same proven approach
  * generalised to single-write call sites.
+ *
+ * #619: `bound` replaces the general ACTUAL_OP_TIMEOUT_MS for the OPERATION only, for a write
+ * that is long by nature (bank sync is the one caller). `knob` is the env variable the timeout
+ * message names. The trailing `api.sync()` keeps the general bound: it is a push to the Actual
+ * server, not the long call.
  */
-export async function withActualApiWrite<T>(operation: () => Promise<T>): Promise<T> {
+export async function withActualApiWrite<T>(
+  operation: () => Promise<T>,
+  bound?: { timeoutMs: number; knob: string; label: string },
+): Promise<T> {
+  const runBounded = () => bound
+    ? runAbandonable(operation, bound.label, bound.timeoutMs, bound.knob)
+    : runAbandonable(operation);
   // ACL enforcement BEFORE pool branching or lock acquisition (#156).
   _enforceBudgetAcl();
 
@@ -963,7 +990,7 @@ export async function withActualApiWrite<T>(operation: () => Promise<T>): Promis
         // Inside the lock, so no other session can change it in between.
         await ensureLoadedBudgetMatchesSession();
         // #800: a write, so a callback that outlives the bound must not write later.
-        const result = await runAbandonable(operation);
+        const result = await runBounded();
         // Propagate the write to the server so other clients (and our next
         // read) see it. Pre-#134 this happened implicitly via api.shutdown().
         try {
@@ -1003,7 +1030,7 @@ export async function withActualApiWrite<T>(operation: () => Promise<T>): Promis
     let forceFullShutdown = false;
     try {
       await initActualApiForOperation();
-      return await runAbandonable(operation);
+      return await runBounded();
     } catch (err) {
       // #419: force a full teardown on an infrastructure-level error so the next
       // stdio op re-inits fresh (see the read-path catch for the rationale).
@@ -1526,6 +1553,35 @@ async function processWriteQueue() {
     }
   };
   armStrandedBound(batch);
+  // #619: bound the wait for the api LOCK as well. The residency timers were cleared above, the
+  // per-operation bound starts only inside the lock, and the wait between the two had no bound at
+  // all. That was harmless while one hold lasted milliseconds. A bank sync may now hold the lock
+  // for ACTUAL_BANK_SYNC_TIMEOUT_MS (default 5 minutes): a write queued behind it ran long after
+  // its client had given up (MCP clients default to 60 seconds), and the retry then ran too, so
+  // the transaction existed twice. A write that waits longer than the general bound for the lock
+  // is rejected as never run. Armed only when the general bound is on: with it disabled the
+  // stranded bound above already covers the wait, and both use the same timer slot.
+  const lockWaitLimitMs = config.ACTUAL_OP_TIMEOUT_MS;
+  let lockAcquired = false;
+  if (Number.isFinite(lockWaitLimitMs) && lockWaitLimitMs > 0) {
+    for (const entry of batch) {
+      entry.residencyTimer = setTimeout(() => {
+        if (lockAcquired || entry.settledEarly) return;
+        entry.settledEarly = true;
+        logger.error(
+          `[WRITE QUEUE] Operation did not get the api lock within ${lockWaitLimitMs}ms; rejecting it (#619)`,
+        );
+        // No "timed out" substring, for the reason given at the residency bound: the write never
+        // touched upstream, so it must not be classified as an infrastructure failure.
+        entry.reject(new Error(
+          `Write operation did not start within ${lockWaitLimitMs}ms: a longer operation ` +
+          '(a bank sync or a budget import, for example) was holding the Actual API (ACTUAL_OP_TIMEOUT_MS). ' +
+          'The operation never ran and no data was modified. Retry it.',
+        ));
+      }, lockWaitLimitMs);
+      entry.residencyTimer.unref?.();
+    }
+  }
   writeQueueBatchCount++;
 
 
@@ -1565,6 +1621,11 @@ async function processWriteQueue() {
 
     await drainListingStore.run(new Map(), async () => {
     await withApiLock(async () => {
+      // #619: the lock is held, so the lock-wait bound no longer applies. Set and cleared before
+      // any await, so it can never fire on a batch that is running. Entries it already rejected
+      // carry settledEarly and are skipped by the loop below.
+      lockAcquired = true;
+      if (lockWaitLimitMs > 0) clearStrandedBounds();
       try {
         if (usePoolBranch) {
           // Pool branch: api singleton already live for this session, no need
@@ -2143,8 +2204,8 @@ async function assertTransactionReferencesExist(
   input: { payee?: unknown; category?: unknown; subtransactions?: unknown } | null | undefined,
   detail: string,
   refuseTransferPayee = false,
-): Promise<void> {
-  if (!input || typeof input !== 'object') return;
+): Promise<PayeeListingRow | undefined> {
+  if (!input || typeof input !== 'object') return undefined;
   const payeeId = typeof input.payee === 'string' ? input.payee : undefined;
   const categoryIds: string[] = [];
   if (typeof input.category === 'string') categoryIds.push(input.category);
@@ -2153,6 +2214,7 @@ async function assertTransactionReferencesExist(
       if (typeof child?.category === 'string') categoryIds.push(child.category);
     }
   }
+  let matched: PayeeListingRow | undefined;
   if (payeeId !== undefined) {
     const payees = await withConcurrency(() =>
       retry(() => readDrainListing('payees', () => rawGetPayees() as Promise<PayeeListingRow[]>), { retries: 2, backoffMs: 200 })
@@ -2163,6 +2225,7 @@ async function assertTransactionReferencesExist(
       const echo = payeeId.slice(0, 80);
       throw new OutOfRangeRefusal(CREATE_TRANSFER_PAYEE_REFUSAL(echo), echo);
     }
+    matched = row;
   }
   if (categoryIds.length > 0) {
     const categories = await withConcurrency(() =>
@@ -2173,6 +2236,7 @@ async function assertTransactionReferencesExist(
       if (!known.has(id)) throw new NotFoundRefusal('Category', id, 'actual_categories_get', detail);
     }
   }
+  return matched;
 }
 /**
  * #752: refuse a `payee_name` that two or more payees share, on create and import. Upstream's
@@ -2712,13 +2776,7 @@ export async function setBudgetAmount(month: string | undefined, categoryId: str
     const months = await withConcurrency(() =>
       retry(() => rawGetBudgetMonths() as Promise<string[]>, { retries: 2, backoffMs: 200 })
     );
-    if (Array.isArray(months) && months.length > 0 && !months.includes(String(month))) {
-      throw new OutOfRangeRefusal(
-        `Month "${month}" is outside this budget's range, which runs from ${months[0]} to ` +
-          `${months[months.length - 1]}. Use actual_budgets_get_months to see the months you can budget to.`,
-        String(month),
-      );
-    }
+    assertMonthInRange(months, month);
 
     // #759: on an envelope budget upstream builds no budget cell for an income category, so the
     // row this write would INSERT is one nothing reads. A tracking budget does read it, so the
@@ -3043,9 +3101,82 @@ async function splitAmountRefusal(q: any, id: string, row: SplitMemberRow, field
   }
   return null;
 }
+/**
+ * #874: an update that gives a row the transfer payee of ANOTHER account makes upstream's onUpdate
+ * call addTransfer, which inserts a NEW counterpart row there without looking for one that already
+ * exists. When that account already holds the other side (typically a bank import), the result is a
+ * duplicate reported as success. Refuse it when a matching unlinked row exists, with an opt-in
+ * (createCounterpart) that keeps the old behaviour.
+ *
+ * Matching rule: upstream actualbudget/actual PR #9550 (useLinkExistingTransfer): the other account,
+ * transfer_id null, the opposite amount, date within 7 days either side (inclusive). The date window
+ * MUST be two separate $and terms: a single `date: { $gte, $lte }` object silently drops $lte in
+ * @actual-app/api 26.12.0 (measured 2026-12-04; it returned a row 15 days out). Linked rows,
+ * including a mirror an earlier batch item just created, carry a transfer_id and never match.
+ *
+ * Not covered: a rule that sets a transfer payee after the write, a split child given a transfer
+ * payee through subtransactions, payee_name (transfer payees have empty names). A split parent, an
+ * amount of 0 and the row's own account's transfer payee are skipped. An update that keeps the row's
+ * current transfer payee is skipped too: an unlinked row cannot already hold one through this server
+ * (setting it links a counterpart), so a later edit such as a notes change has nothing to guard.
+ * In a batch the candidate scan reads the database only: an EARLIER item that moves a row of the
+ * other account into or out of the match (amount, date, account) may not be visible yet, since raw
+ * writes land late. Kept deliberately (PR #875 review): it needs one batch that both reshapes the
+ * other account's row and links to it, and the worst outcome is the pre-#874 duplicate or a refusal
+ * that create_counterpart overrides. An overlay like readSplitFamily's would also need transfer_id.
+ */
+const COUNTERPART_WINDOW_DAYS = 7;
+const COUNTERPART_LISTED = 5;
+type CounterpartRow = { account?: string | null; date?: string | null; amount?: number | null; payee?: string | null; is_parent?: boolean };
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+function isoDayMs(day: string): number | null {
+  const m = ISO_DAY.exec(day);
+  return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+}
+const DAY_MS = 86_400_000;
+const msToIsoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function assertNoExistingTransferCounterpart(q: any, id: string, effective: CounterpartRow, newPayee: PayeeListingRow | undefined): Promise<void> {
+  const target = newPayee?.transfer_acct;
+  if (!newPayee || typeof target !== 'string' || target.length === 0) return;
+  if (newPayee.id === effective.payee) return;
+  if (target === effective.account) return;
+  if (effective.is_parent === true) return;
+  const amount = effective.amount;
+  if (typeof amount !== 'number' || amount === 0) return;
+  const date = typeof effective.date === 'string' ? effective.date : '';
+  const dayMs = isoDayMs(date);
+  if (dayMs === null) return;
+  const lo = msToIsoDay(dayMs - COUNTERPART_WINDOW_DAYS * DAY_MS);
+  const hi = msToIsoDay(dayMs + COUNTERPART_WINDOW_DAYS * DAY_MS);
+  const res = await withConcurrency(() =>
+    retry(() => rawRunQuery(
+      q('transactions')
+        .filter({ account: target, transfer_id: null, amount: -amount, $and: [{ date: { $gte: lo } }, { date: { $lte: hi } }] })
+        .select(['id', 'date'])
+    ) as Promise<{ data?: Array<{ id: string; date: string }> }>, { retries: 2, backoffMs: 200 })
+  );
+  const candidates = (Array.isArray(res?.data) ? res.data : [])
+    .filter((r) => r && r.id !== id && typeof r.date === 'string')
+    .map((r) => ({ ...r, distance: Math.abs((isoDayMs(r.date) ?? dayMs) - dayMs) }))
+    .sort((x, y) => x.distance - y.distance || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+  if (candidates.length === 0) return;
+  const listed = candidates.slice(0, COUNTERPART_LISTED).map((c) => `${c.id} on ${c.date}`).join(', ');
+  const more = candidates.length > COUNTERPART_LISTED ? ` and ${candidates.length - COUNTERPART_LISTED} more` : '';
+  throw new ConflictRefusal(
+    `Account "${target}" already has ${candidates.length} unlinked transaction(s) of ${-amount} within ${COUNTERPART_WINDOW_DAYS} days of ${date}: ${listed}${more}. ` +
+    'Setting this transfer payee would add a new row there and duplicate it. Nothing was changed. ' +
+    'To add the new row anyway, pass create_counterpart: true.'
+  );
+}
+/** The value `fields` sets for a key, else the fallback (a key present with null counts as set). */
+function fieldOr<T>(fields: unknown, key: string, fallback: T): T {
+  return fields && typeof fields === 'object' && key in fields ? (fields as Record<string, T>)[key] : fallback;
+}
 export async function updateTransaction(
   id: string,
-  fields: Partial<components['schemas']['Transaction']> | unknown
+  fields: Partial<components['schemas']['Transaction']> | unknown,
+  opts: { createCounterpart?: boolean } = {}
 ): Promise<{ split?: { parent: string; children: string[] } }> {
   observability.incrementToolCall('actual.transactions.update').catch(() => {});
   // Use write queue to batch concurrent updates in a single budget session
@@ -3069,8 +3200,8 @@ export async function updateTransaction(
         // regular transactions, split parents, and split children as flat rows, so
         // the existence + is_parent + amount read is correct for every kind.
         const res = (await rawRunQuery(
-          q('transactions').options({ splits: 'all' }).filter({ id }).select(['id', 'is_parent', 'is_child', 'amount', 'category', 'parent_id'])
-        )) as { data?: Array<{ id: string; is_parent?: boolean; is_child?: boolean; amount?: number; category?: string | null; parent_id?: string | null }> };
+          q('transactions').options({ splits: 'all' }).filter({ id }).select(['id', 'is_parent', 'is_child', 'amount', 'category', 'parent_id', 'account', 'date', 'payee'])
+        )) as { data?: Array<{ id: string; is_parent?: boolean; is_child?: boolean; amount?: number; category?: string | null; parent_id?: string | null; account?: string | null; date?: string | null; payee?: string | null }> };
         return Array.isArray(res?.data) ? res.data : [];
       }, { retries: 2, backoffMs: 200 })
     );
@@ -3086,7 +3217,7 @@ export async function updateTransaction(
     const targetAccount = (fields as { account?: unknown } | null)?.account;
     if (typeof targetAccount === 'string') await assertAccountExists(targetAccount, UPDATE_UNKNOWN_ACCOUNT_DETAIL);
     // #747: an unknown payee or category id is refused here, before the split guards and any payee_name creation.
-    await assertTransactionReferencesExist(fields as any, UPDATE_UNKNOWN_REFERENCE_DETAIL);
+    const newPayee = await assertTransactionReferencesExist(fields as any, UPDATE_UNKNOWN_REFERENCE_DETAIL);
 
     // Split guards, BEFORE the raw write:
     //   (a) a CHILD cannot itself be split: upstream nests one level only.
@@ -3128,6 +3259,17 @@ export async function updateTransaction(
     if (!subs) {
       const splitRefusal = await splitAmountRefusal(q, id, row, fields);
       if (splitRefusal) throw new OutOfRangeRefusal(splitRefusal, id);
+    }
+
+    // #874: a transfer payee whose account already holds the other side is refused, before any payee creation.
+    if (opts.createCounterpart !== true) {
+      await assertNoExistingTransferCounterpart(q, id, {
+        account: fieldOr(fields, 'account', row.account),
+        date: fieldOr(fields, 'date', row.date),
+        amount: fieldOr(fields, 'amount', row.amount),
+        payee: row.payee,
+        is_parent: row.is_parent,
+      }, newPayee);
     }
 
     // #489: a converted parent keeps its old category upstream (the update path nulls a parent's
@@ -3199,7 +3341,7 @@ export async function updateTransaction(
  * passes can still overrun; the check runs between items.
  */
 export async function updateTransactionBatch(
-  updates: Array<{ id: string; fields: Partial<components['schemas']['Transaction']> | unknown }>
+  updates: Array<{ id: string; fields: Partial<components['schemas']['Transaction']> | unknown; createCounterpart?: boolean }>
 ): Promise<{ succeeded: { id: string }[]; failed: { id: string; error: string }[] }> {
   observability.incrementToolCall('actual.transactions.updateBatch').catch(() => {});
   // All updates share one queueWriteOperation → one init/sync/shutdown cycle (issue #79).
@@ -3224,7 +3366,7 @@ export async function updateTransactionBatch(
         // as "not found". Splits themselves stay unsupported in batch (FieldsSchema
         // strips `subtransactions`); this only ensures a split parent's OTHER fields
         // are updatable here.
-        const res = (await rawRunQuery(q('transactions').options({ splits: 'all' }).filter({ id: { $oneof: ids } }).select(['id', 'is_parent', 'is_child', 'amount', 'parent_id']))) as { data?: Array<{ id: string } & SplitMemberRow> };
+        const res = (await rawRunQuery(q('transactions').options({ splits: 'all' }).filter({ id: { $oneof: ids } }).select(['id', 'is_parent', 'is_child', 'amount', 'parent_id', 'account', 'date', 'payee']))) as { data?: Array<{ id: string } & SplitMemberRow & CounterpartRow> };
         return new Map((Array.isArray(res?.data) ? res.data : []).map((r) => [r.id, r] as const));
       }, { retries: 2, backoffMs: 200 })
     );
@@ -3236,7 +3378,9 @@ export async function updateTransactionBatch(
     let payeeListing: PayeeListingRow[] | undefined;
     // #748: amounts already sent in this batch, so a repeated id is judged against its current value.
     const writtenAmounts = new Map<string, number>();
-    for (const [position, { id, fields }] of updates.entries()) {
+    // #874: account, date and payee already written for an id, so a repeated id is checked on its current values.
+    const writtenRows = new Map<string, CounterpartRow>();
+    for (const [position, { id, fields, createCounterpart }] of updates.entries()) {
       if (!existing.has(id)) {
         failed.push({ id, error: `Transaction "${id}" not found. Use actual_transactions_get to list transactions.` });
         continue;
@@ -3252,10 +3396,22 @@ export async function updateTransactionBatch(
         const targetAccount = (fields as { account?: unknown } | null)?.account;
         if (typeof targetAccount === 'string') await assertAccountExists(targetAccount, UPDATE_UNKNOWN_ACCOUNT_DETAIL);
         // #747: same for an unknown payee or category id, one listing per kind for the batch.
-        await assertTransactionReferencesExist(fields as any, UPDATE_UNKNOWN_REFERENCE_DETAIL);
+        const newPayee = await assertTransactionReferencesExist(fields as any, UPDATE_UNKNOWN_REFERENCE_DETAIL);
         // #748: same split-total rule as updateTransaction, per item (a batch cannot carry subtransactions).
         const splitRefusal = await splitAmountRefusal(q, id, { ...existing.get(id)!, amount: writtenAmounts.get(id) ?? existing.get(id)!.amount }, fields, writtenAmounts);
         if (splitRefusal) throw new OutOfRangeRefusal(splitRefusal, id);
+        // #874: same transfer counterpart rule as updateTransaction, on this id's current values.
+        const stored = { ...existing.get(id)!, ...writtenRows.get(id) };
+        const current = { ...stored, amount: writtenAmounts.get(id) ?? stored.amount };
+        if (createCounterpart !== true) {
+          await assertNoExistingTransferCounterpart(q, id, {
+            account: fieldOr(fields, 'account', current.account),
+            date: fieldOr(fields, 'date', current.date),
+            amount: fieldOr(fields, 'amount', current.amount),
+            payee: current.payee,
+            is_parent: current.is_parent,
+          }, newPayee);
+        }
         let payload = fields;
         if ((fields as { payee_name?: unknown } | null)?.payee_name !== undefined) {
           payeeListing ??= [...await withConcurrency(() =>
@@ -3268,6 +3424,13 @@ export async function updateTransactionBatch(
         );
         const sentAmount = (fields as { amount?: unknown } | null)?.amount;
         if (typeof sentAmount === 'number') writtenAmounts.set(id, sentAmount);
+        const sent = payload as { account?: string | null; date?: string | null; payee?: string | null } | null;
+        writtenRows.set(id, {
+          ...writtenRows.get(id),
+          ...(sent && 'account' in sent ? { account: sent.account } : {}),
+          ...(sent && 'date' in sent ? { date: sent.date } : {}),
+          ...(sent && 'payee' in sent ? { payee: sent.payee } : {}),
+        });
         succeeded.push({ id });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -5398,7 +5561,9 @@ export async function runBankSync(accountId?: string): Promise<BankSyncReport> {
     // mode withActualApiWrite pushes once after a RESOLVED sync and never in a rejection path;
     // on the fallback (init/op/shutdown) path, shutdown still syncs whatever a partial
     // all-accounts run imported before it failed. Not queueWriteOperation: bank sync is one
-    // upstream call, and the queue's per-call bound has no env knob, which #619 owns.
+    // upstream call that can run for minutes, and must not share a drain with other writes.
+    // #619: bounded by its own ACTUAL_BANK_SYNC_TIMEOUT_MS (passed at the end of this call),
+    // because the provider is legitimately slower than the general operation bound.
     return await withActualApiWrite(async () => {
       observability.incrementToolCall('actual.bank.sync').catch(() => {});
       // Bank sync must NOT be retried: retrying could import duplicate transactions.
@@ -5460,7 +5625,7 @@ export async function runBankSync(accountId?: string): Promise<BankSyncReport> {
       // Since 26.11 upstream awaits the provider and rejects this call itself, so the old
       // settle sleep and the process-wide unhandledRejection listener are gone (#548).
       return normaliseBankSyncReport(await rawRunBankSync(args as any));
-    });
+    }, { timeoutMs: config.ACTUAL_BANK_SYNC_TIMEOUT_MS, knob: 'ACTUAL_BANK_SYNC_TIMEOUT_MS', label: 'bank sync' });
   } catch (error: any) {
     // A typed refusal is already the caller-facing answer; the text mapping below would
     // rewrite "not configured" into a generic message and lose the brand.
@@ -6298,6 +6463,355 @@ export async function getPreferences(): Promise<Record<string, unknown>> {
   });
 }
 
+/**
+ * Experimental feature `budget_automations` (ADR 0003, 0004): read one category's automations
+ * and cleanup. A PURE READ in ONE api cycle: AQL reads of `categories` and `cleanup_groups`, the
+ * `defaultCurrencyCode` preference and, for a note-managed category, the category note. Inside
+ * the cycle it calls the RAW bindings, never the exported getNote or getPreferences, which
+ * open a cycle of their own: nesting them stalls 30 s on the non-reentrant api lock. It
+ * performs no internal send and no write, so it does not touch the write queue.
+ * The unknown-id refusal is a NotFoundRefusal; the shaping rules live in schemas/automations.ts.
+ */
+export async function getCategoryAutomations(categoryId: string): Promise<EditorAutomations | NoteAutomations> {
+  return withActualApi(async () => {
+    observability.incrementToolCall('actual.categories.get_automations').catch(() => {});
+    return (await loadCategoryAutomations(categoryId, { markSchedules: true })).result;
+  });
+}
+
+/** True when the stored editor list holds a `schedule` entry (#847). Malformed JSON holds none. */
+function hasScheduleEntry(goalDef: unknown): boolean {
+  if (typeof goalDef !== 'string') return false;
+  try {
+    const list: unknown = JSON.parse(goalDef);
+    return Array.isArray(list) && list.some((e) => (e as { type?: unknown } | null)?.type === 'schedule');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The read body of getCategoryAutomations, WITHOUT a session of its own, so the save (#842) can run
+ * it inside its write operation: nesting `getCategoryAutomations` there would stall on the api
+ * lock. Returns the shaped result and the raw stored columns the save compares against.
+ * `markSchedules` (#847, the read tool only) also reads the schedules, and only when a stored
+ * entry is a `schedule`, so a broken entry carries `scheduleMissing: true`. The save leaves it
+ * off: it resolves every schedule itself, and its read-back polls must not add a read each.
+ */
+async function loadCategoryAutomations(categoryId: string, options: { markSchedules?: boolean } = {}): Promise<{ result: EditorAutomations | NoteAutomations; goalDef: unknown; templateSettings: unknown; currencyCode: unknown }> {
+  const { q } = (await import('@actual-app/api')) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const read = (query: unknown): Promise<Array<Record<string, unknown>>> =>
+    withConcurrency(() => retry(async () => {
+      const res = (await rawRunQuery(query)) as { data?: Array<Record<string, unknown>> } | undefined;
+      return res?.data ?? [];
+    }, { retries: 2, backoffMs: 200 }));
+
+  const [category] = await read(q('categories').filter({ id: categoryId }).select(['id', 'template_settings', 'goal_def', 'cleanup_def']));
+  if (!category) throw new NotFoundRefusal('Category', categoryId, 'actual_categories_get');
+
+  const groups = await read(q('cleanup_groups').select(['id', 'name']));
+  const prefs = await withConcurrency(() => retry(() => rawGetPreferences() as Promise<Record<string, unknown> | null>, { retries: 2, backoffMs: 200, isRetryable: isRetryableError }));
+  // A percentage entry names an income category, so the names are read only when one could resolve.
+  const needsNames = typeof category.goal_def === 'string' && category.goal_def.includes('"percentage"');
+  const categories = needsNames ? await read(q('categories').select(['id', 'name'])) : [];
+  const noteManaged = templateSource(category.template_settings) === 'notes';
+  // Parsed, not a substring test: a description reading "schedule" must not trigger the read (PR 853).
+  const needsSchedules = options.markSchedules === true && !noteManaged && hasScheduleEntry(category.goal_def);
+  const schedules = needsSchedules
+    ? await withConcurrency(() => retry(() => rawGetSchedules() as Promise<unknown>, { retries: 2, backoffMs: 200, isRetryable: isRetryableError }))
+    : undefined;
+  const noteRow = noteManaged
+    ? await withConcurrency(() => retry(() => rawGetNote(categoryId) as Promise<{ id: string; note: string } | null>, { retries: 2, backoffMs: 200 }))
+    : null;
+
+  const names = (rows: Array<Record<string, unknown>>): Map<string, string> =>
+    new Map(rows.filter((r) => typeof r.id === 'string' && typeof r.name === 'string').map((r) => [r.id as string, r.name as string]));
+  const result = shapeCategoryAutomations({
+    categoryId,
+    templateSettings: category.template_settings,
+    goalDef: category.goal_def,
+    cleanupDef: category.cleanup_def,
+    note: noteRow?.note ?? null,
+    currencyCode: prefs?.defaultCurrencyCode,
+    cleanupGroupNames: names(groups),
+    categoryNames: names(categories),
+    ...(needsSchedules ? { schedules: Array.isArray(schedules) ? (schedules as Array<Record<string, unknown>>) : [] } : {}),
+  });
+  return { result, goalDef: category.goal_def, templateSettings: category.template_settings, currencyCode: prefs?.defaultCurrencyCode };
+}
+
+/**
+ * The internal-send seam (#841, ADR 0003). A few experimental tools can only be done through
+ * upstream's internal handler bus (`api.internal.send`), which the public api does not wrap. This is
+ * the ONE place that touches it, and it is closed: a name outside INTERNAL_SEND_ALLOWED is refused
+ * before anything is sent, whatever the caller (or a later ticket) passes. #842 adds its handlers
+ * here, one reviewed line each (#842 added budget/set-category-automations). The allow-list check sits OUTSIDE the replaceable function so a test
+ * double cannot bypass it. The send is a write path: it goes through assertOperationLive like every
+ * guarded raw write, so an abandoned operation cannot send.
+ */
+const INTERNAL_SEND_ALLOWED: ReadonlySet<string> = new Set([
+  'budget/check-templates',
+  'budget/apply-goal-template',
+  'budget/overwrite-goal-template',
+  'budget/apply-single-template',
+  'budget/cleanup-goal-template',
+  'budget/set-category-automations',
+]);
+
+type InternalSendImpl = (name: string, args?: unknown) => Promise<unknown>;
+
+const defaultInternalSend: InternalSendImpl = async (name, args) => {
+  // Read at call time: `internal` is a getter that is null until a session is open.
+  const internal = (api as any).internal as { send?: InternalSendImpl } | null | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
+  if (!internal || typeof internal.send !== 'function') {
+    throw new Error("Actual's internal handler bus is unavailable: no budget session is open.");
+  }
+  return internal.send(name, args);
+};
+let internalSendImpl: InternalSendImpl = defaultInternalSend;
+
+/** Test seam: replace the function that performs the send. The allow-list stays in force. Pass nothing to restore. */
+export function _setInternalSendForTests(fn?: InternalSendImpl): void {
+  internalSendImpl = fn ?? defaultInternalSend;
+}
+
+export async function internalSend(name: string, args?: unknown): Promise<unknown> {
+  if (!INTERNAL_SEND_ALLOWED.has(name)) {
+    throw new Error(`Internal handler "${name}" is not on this server's allow-list.`);
+  }
+  assertOperationLive();
+  return internalSendImpl(name, args);
+}
+
+/**
+ * Whether a synced budget flag (a row of the `preferences` AQL table, stored as text) is on. A new
+ * experimental feature that depends on a flag reads it through here (#842 does). Inside one api
+ * cycle: it uses the raw binding, never an exported adapter method.
+ */
+async function isBudgetFlagOn(flagId: string): Promise<boolean> {
+  const { q } = (await import('@actual-app/api')) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const res = await withConcurrency(() => retry(
+    async () => (await rawRunQuery(q('preferences').filter({ id: flagId }).select(['id', 'value']))) as { data?: Array<{ value?: unknown }> } | undefined,
+    { retries: 2, backoffMs: 200 },
+  ));
+  return isFlagOn(res?.data?.[0]?.value);
+}
+
+export interface BudgetTemplateResult {
+  month: string;
+  /** False when the settle bound was reached: the month may still be changing, re-read it. */
+  verified: boolean;
+  changes: BudgetChange[];
+  /** A warning upstream attached to a cleanup that moved money only partly or not at all. */
+  notice?: string;
+}
+
+/**
+ * Shared body of the two template writes: every guard runs BEFORE the first send, the send is made
+ * once and never retried, and the result is what a re-read of the month shows (upstream's reply
+ * does not say what changed).
+ */
+async function runTemplateWrite(
+  kind: 'apply' | 'cleanup',
+  month: string,
+  opts: { categoryId?: string; overwrite?: boolean },
+): Promise<BudgetTemplateResult> {
+  const opStartedAt = Date.now();
+  const read = <R>(fn: () => Promise<R>): Promise<R> =>
+    withConcurrency(() => retry(fn, { retries: 2, backoffMs: 200, isRetryable: isRetryableError }));
+
+  // 1. The flag: upstream does not enforce it, so the adapter does.
+  if (!(await isBudgetFlagOn(GOAL_TEMPLATES_FLAG))) throw new FeatureDisabledRefusal(GOAL_TEMPLATES_DISABLED_MESSAGE);
+
+  // 2. The month range (shared with setBudgetAmount).
+  assertMonthInRange(await read(() => rawGetBudgetMonths() as Promise<string[]>), month);
+
+  // 3. An envelope budget: a tracking budget has no envelopes to fill or sweep.
+  const beforeMonth = await read(() => rawGetBudgetMonth(month) as Promise<unknown>);
+  if (isTrackingBudgetMonth(beforeMonth)) throw new ConflictRefusal(TRACKING_BUDGET_MESSAGE);
+  const before = monthCategoryRows(beforeMonth);
+
+  // 4. The category, for a single-category apply.
+  let categoryName: string | undefined;
+  let otherCategoryNames: string[] = [];
+  if (opts.categoryId !== undefined) {
+    const categories = await read(() => readDrainListing('categories', () => rawGetCategories() as Promise<Array<{ id: string; name?: string }>>));
+    const found = (categories as Array<{ id: string; name?: string }>).find((c) => c.id === opts.categoryId);
+    if (!found) throw new NotFoundRefusal('Category', opts.categoryId, 'actual_categories_get');
+    categoryName = found.name ?? opts.categoryId;
+    otherCategoryNames = (categories as Array<{ id: string; name?: string }>).filter((c) => c.id !== opts.categoryId && typeof c.name === 'string').map((c) => c.name as string);
+  }
+
+  // 5. The template check, for an apply: bad notes make a half-applied month.
+  if (kind === 'apply') {
+    const check = readReply(await internalSend('budget/check-templates'));
+    if (check.message === 'template-errors') {
+      // The category's own note settles an entry a sibling name also claims (see matchingCheckEntries).
+      // Read only when such a sibling exists; a failed read propagates, and nothing was written yet.
+      const hasSibling = categoryName !== undefined && otherCategoryNames.some((n) => n.startsWith(`${categoryName}: `));
+      const ownNote = hasSibling
+        ? ((await read(() => rawGetNote(opts.categoryId as string) as Promise<{ id: string; note: string } | null>))?.note ?? null)
+        : undefined;
+      const entries = matchingCheckEntries(check.pre, categoryName, otherCategoryNames, ownNote);
+      if (entries.length > 0) throw new OutOfRangeRefusal(templateCheckMessage(entries), month);
+    }
+  }
+
+  // The write. Never retried: a repeat would apply the templates twice.
+  let notice: string | undefined;
+  if (kind === 'apply') {
+    const reply = readReply(
+      opts.categoryId !== undefined
+        ? await internalSend('budget/apply-single-template', { month, category: opts.categoryId })
+        : await internalSend(opts.overwrite ? 'budget/overwrite-goal-template' : 'budget/apply-goal-template', { month }),
+    );
+    if (reply.message === 'template-errors') {
+      throw new UpstreamReportedError(`Actual reported template errors after the apply started; stored templates may already have been rewritten. Upstream said: ${reply.pre ?? '(no detail)'}`);
+    }
+    if (!reply.message || !KNOWN_APPLY_REPLIES.has(reply.message)) {
+      logger.warn('[ADAPTER] unrecognised reply to a template apply; reporting what a re-read shows', { reply: reply.message ?? null });
+    }
+  } else {
+    const reply = readReply(await internalSend('budget/cleanup-goal-template', { month }));
+    if (reply.message === 'template-errors') {
+      throw new UpstreamReportedError(`Actual reported template errors during the cleanup; some money may already have moved. Upstream said: ${reply.pre ?? '(no detail)'}`);
+    }
+    if (reply.message === 'cleanup-applied-with-errors' || reply.message === 'cleanup-no-funds') {
+      notice = reply.pre ?? reply.message;
+      logger.warn('[ADAPTER] cleanup finished with a warning', { reply: reply.message });
+    } else if (!reply.message || !KNOWN_CLEANUP_REPLIES.has(reply.message)) {
+      logger.warn('[ADAPTER] unrecognised reply to a cleanup; reporting what a re-read shows', { reply: reply.message ?? null });
+    }
+  }
+
+  // The result: re-read until two reads agree (a raw write lands late, #493), within the op deadline.
+  const T = config.ACTUAL_OP_TIMEOUT_MS;
+  const deadline = T > 0 ? opStartedAt + Math.floor(T / 2) : 0;
+  const { rows, settled } = await readUntilSettled(
+    async () => monthCategoryRows(await read(() => rawGetBudgetMonth(month) as Promise<unknown>)),
+    DEFAULT_SETTLE,
+    deadline,
+  );
+  return { month, verified: settled, changes: diffMonthRows(before, rows), ...(notice !== undefined ? { notice } : {}) };
+}
+
+/**
+ * Experimental feature `budget_automations`: apply the Goal templates of one month (or of one
+ * category with overwrite). ONE write operation; see runTemplateWrite for the guard order.
+ */
+export async function applyBudgetTemplates(month: string, opts: { categoryId?: string; overwrite?: boolean } = {}): Promise<BudgetTemplateResult> {
+  observability.incrementToolCall('actual.budgets.applyTemplates').catch(() => {});
+  if (opts.categoryId !== undefined && opts.overwrite !== true) {
+    throw new OutOfRangeRefusal("categoryId always replaces that category's budgeted amount: pass overwrite: true to confirm.", opts.categoryId);
+  }
+  return queueWriteOperation(() => runTemplateWrite('apply', month, opts), { preservesListings: ['accounts', 'categories', 'categoryGroups', 'payees'] });
+}
+
+/** Experimental feature `budget_automations`: run end of month cleanup for one month. ONE write operation. */
+export async function runBudgetCleanup(month: string): Promise<BudgetTemplateResult> {
+  observability.incrementToolCall('actual.budgets.runCleanup').catch(() => {});
+  return queueWriteOperation(() => runTemplateWrite('cleanup', month, {}), { preservesListings: ['accounts', 'categories', 'categoryGroups', 'payees'] });
+}
+
+export interface SetCategoryAutomationsInput {
+  categoryId: string;
+  /** The editor-form list; validated here whatever the caller did, and never mutated. */
+  automations: unknown;
+  confirmNoteSwitch?: boolean;
+}
+
+/** The read side's shape after the save, plus whether the stored value was seen to match. */
+export type SavedCategoryAutomations = (EditorAutomations | NoteAutomations) & { verified: boolean };
+
+/**
+ * Experimental feature `budget_automations` (#842): save one category's automations in the
+ * editor form. The list is validated BEFORE anything is queued; every guard then runs inside the
+ * one write operation, ahead of the single send. Cleanup and `source` are never sent: the adapter
+ * fixes `source` to `ui` and omits `cleanup` (an empty one would clear the stored cleanup).
+ */
+export async function setCategoryAutomations(input: SetCategoryAutomationsInput): Promise<SavedCategoryAutomations> {
+  observability.incrementToolCall('actual.categories.setAutomations').catch(() => {});
+  const parsed = parseEditorAutomations(input.automations);
+  return queueWriteOperation(
+    () => runSetCategoryAutomations(input.categoryId, parsed, input.confirmNoteSwitch === true),
+    { preservesListings: ['accounts', 'categories', 'categoryGroups', 'payees'] },
+  );
+}
+
+/** Guard order: goal templates flag, UI flag, category, note switch, schedules, percentage sources; then one send and a read-back. */
+async function runSetCategoryAutomations(
+  categoryId: string,
+  parsed: ReturnType<typeof parseEditorAutomations>,
+  confirmNoteSwitch: boolean,
+): Promise<SavedCategoryAutomations> {
+  const opStartedAt = Date.now();
+  const read = <R>(fn: () => Promise<R>): Promise<R> =>
+    withConcurrency(() => retry(fn, { retries: 2, backoffMs: 200, isRetryable: isRetryableError }));
+
+  // 1 and 2. Upstream enforces neither flag on this handler, so the adapter does.
+  if (!(await isBudgetFlagOn(GOAL_TEMPLATES_FLAG))) throw new FeatureDisabledRefusal(GOAL_TEMPLATES_DISABLED_MESSAGE);
+  if (!(await isBudgetFlagOn(GOAL_TEMPLATES_UI_FLAG))) throw new FeatureDisabledRefusal(AUTOMATIONS_UI_DISABLED_MESSAGE);
+
+  // 3. The category (upstream saves for an id that does not exist, and the next apply skips it).
+  const existing = await loadCategoryAutomations(categoryId);
+
+  // 4. The one-way switch: only when a note line would really be read.
+  if (existing.result.source === 'notes' && existing.result.noteDirectives.length > 0 && !confirmNoteSwitch) {
+    throw new OutOfRangeRefusal(NOTE_SWITCH_MESSAGE, categoryId);
+  }
+
+  // 5. Schedules: each must be live and named. Upstream looks a stored entry up by `scheduleId`
+  // first and by TRIM(name) only without one, and prints the name, so both are stored (#847).
+  // An entry carrying both (a read result saved back) is resolved by its id.
+  const scheduleRefs = new Map<number, { id: string; name: string }>();
+  if (parsed.some((e) => e.type === 'schedule')) {
+    const schedules = (await read(() => rawGetSchedules() as Promise<unknown[]>)) as Array<{ id?: string; name?: string | null; tombstone?: unknown }>;
+    const live = (Array.isArray(schedules) ? schedules : []).filter((s) => !s?.tombstone);
+    parsed.forEach((entry, index) => {
+      if (entry.type !== 'schedule') return;
+      if (entry.scheduleId !== undefined) {
+        const row = live.find((s) => s.id === entry.scheduleId);
+        if (!row) throw new NotFoundRefusal('Schedule', entry.scheduleId, 'actual_schedules_get');
+        if (typeof row.name !== 'string' || row.name.trim() === '') throw new OutOfRangeRefusal(UNNAMED_SCHEDULE_MESSAGE(entry.scheduleId), entry.scheduleId);
+        scheduleRefs.set(index, { id: entry.scheduleId, name: row.name.trim() });
+      } else {
+        const wanted = String(entry.name).trim();
+        const row = live.find((s) => typeof s.id === 'string' && typeof s.name === 'string' && s.name.trim() !== '' && s.name.trim() === wanted);
+        if (!row) throw new NotFoundRefusal('Schedule', String(entry.name), 'actual_schedules_get');
+        scheduleRefs.set(index, { id: row.id as string, name: (row.name as string).trim() });
+      }
+    });
+  }
+
+  // 6. Percentage sources: an income category id, or one of the two literals.
+  const sources = [...new Set(parsed.flatMap((e) => (e.type === 'percentage' && !PERCENTAGE_SOURCES.includes(e.category) ? [e.category] : [])))];
+  if (sources.length > 0) {
+    const categories = await read(() => readDrainListing('categories', () => rawGetCategories() as Promise<Array<{ id?: string; is_income?: boolean }>>));
+    for (const id of sources) {
+      const row = (categories as Array<{ id?: string; is_income?: boolean }>).find((c) => c.id === id);
+      if (!row) throw new NotFoundRefusal('Category', id, 'actual_categories_get');
+      if (!row.is_income) throw new OutOfRangeRefusal(PERCENTAGE_SOURCE_MESSAGE(id), id);
+    }
+  }
+
+  // The write: once, never retried, `source` fixed and no `cleanup` key.
+  const templates = toStoredAutomations(parsed, existing.currencyCode, scheduleRefs);
+  await internalSend('budget/set-category-automations', { categoriesWithTemplates: [{ id: categoryId, templates }], source: 'ui' });
+
+  // The result: the read side's shape, once the stored column shows what was sent (a raw write lands late, #493).
+  const T = config.ACTUAL_OP_TIMEOUT_MS;
+  const deadline = T > 0 ? opStartedAt + Math.floor(T / 2) : 0;
+  // Upstream stores an empty list as a NULL column, which parses to nothing: compare both as [].
+  const sent = canonicalJson(templates);
+  const { value, matched } = await readUntilMatches(
+    () => loadCategoryAutomations(categoryId),
+    (v) => templateSource(v.templateSettings) === 'ui' && canonicalJson(parseJsonColumn(v.goalDef).parsed ?? []) === sent,
+    DEFAULT_SETTLE,
+    deadline,
+  );
+  return { ...value.result, verified: matched };
+}
+
 export default {
   getAccounts,
   resolveFilterId,
@@ -6321,6 +6835,10 @@ export default {
   updateTag,
   deleteTag,
   getNote,
+  getCategoryAutomations,
+  applyBudgetTemplates,
+  runBudgetCleanup,
+  setCategoryAutomations,
   updateNote,
   getBudgetMonths,
   getBudgetMonth,

@@ -82,7 +82,7 @@ On `manage_accounts` and `manage_categories`, `entity` is required for `create`,
 | `actual_transactions_summary_by_category` | `summarize_transactions` (`report: "by_category"`) | `start_date` is sent as `startDate`; `end_date` is sent as `endDate`; `account_id` is sent as `accountId`; `include_income` is sent as `includeIncome` |
 | `actual_transactions_summary_by_payee` | `summarize_transactions` (`report: "by_payee"`) | `start_date` is sent as `startDate`; `end_date` is sent as `endDate`; `account_id` is sent as `accountId` |
 | `actual_transactions_uncategorized` | `search_transactions` (`by: "uncategorized"`) | `start_date` is sent as `startDate`; `end_date` is sent as `endDate`; `account_id` is sent as `accountId`; `include_transactions` is sent as `includeTransactions` |
-| `actual_transactions_update` | `manage_transactions` (`action: "update"`) | keys other than `id` are sent under `fields` |
+| `actual_transactions_update` | `manage_transactions` (`action: "update"`) | keys other than `id`, `create_counterpart` are sent under `fields` |
 | `actual_transactions_update_batch` | `manage_transactions` (`action: "update_batch"`) | none |
 | `actual_transfers_create` | `manage_transactions` (`action: "transfer"`) | none |
 | `actual_server_info` | `get_context` (`topic: "server"`) | none |
@@ -97,6 +97,10 @@ On `manage_accounts` and `manage_categories`, `entity` is required for `create`,
 | `actual_tags_delete` | `manage_tags` (`action: "delete"`) | none |
 | `actual_notes_get` | `list_entities` (`type: "note"`) | none |
 | `actual_notes_update` | `manage_accounts` (`action: "set_note"`)<br>`manage_categories` (`action: "set_note"`)<br>`manage_payees` (`action: "set_note"`)<br>`manage_budget_months` (`action: "set_note"`) | none<br>none<br>none<br>`month` becomes `id: "budget-<month>"`, so `month: "2026-11"` is sent as `id: "budget-2026-11"` |
+| `actual_categories_get_automations` | `list_entities` (`type: "category_automations"`) | `category_id` is sent as `categoryId` |
+| `actual_budgets_apply_templates` | `manage_budget_months` (`action: "apply_templates"`) | `category_id` is sent as `categoryId` |
+| `actual_budgets_run_cleanup` | `manage_budget_months` (`action: "run_cleanup"`) | none |
+| `actual_categories_set_automations` | `manage_categories` (`action: "set_automations"`) | `id` is sent as `categoryId`; `confirm_note_switch` is sent as `confirmNoteSwitch` |
 | `actual_budgets_export` | `manage_budget_files` (`action: "export"`) | none |
 | `actual_budgets_import` | `manage_budget_files` (`action: "import"`) | none |
 | `actual_preferences_get` | `get_context` (`topic: "preferences"`) | none |

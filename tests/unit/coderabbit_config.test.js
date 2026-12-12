@@ -6,8 +6,22 @@
 // would break a project rule if the line were dropped: only the default branch is reviewed
 // without base_branches, bot pull requests are reviewed without ignore_usernames, and issue
 // planning is ON by default (ticket comments here are messages between people only), and
-// five finishing touches that can PUSH a commit or a branch into the repository are ON by
-// default (a pushed branch runs workflows from that branch).
+// four of the five finishing touches that can PUSH a commit or a branch into the repository
+// are ON by default (a pushed branch runs workflows from that branch; simplify is off by
+// default and pinned off with the rest).
+// #849: two list keys are EMPTY by schema default and pinned empty anyway, because an entry
+// in either makes the app run an agent with our instructions: reviews.finishing_touches.custom
+// (recipes that can change the pull request branch) and reviews.post_merge_actions. Absent
+// counts as a failure, so the pin cannot be dropped silently.
+// #851: twelve more rules a loosening edit would otherwise pass: eight keys false or absent,
+// version and auto_approvals.overrides absent, chat.auto_reply present and false (on by
+// default), reviews.review_info true or absent (scripts/check-coderabbit-applied.mjs reads
+// that block). #854: reviews.auto_review.auto_incremental_review present and false (on by
+// default, it reviews every push; ADR 0002 allows one outside round). #857:
+// knowledge_base.opt_out present and true (off by default, so learnings are on: anyone
+// commenting could add a second, silent source of review rules). Pin list last
+// reconciled with forge-kit-review 0.13.2 (coderabbit-config-version: 8). Whether the app
+// APPLIED the file is a separate check: scripts/check-coderabbit-applied.mjs, per pull request.
 //
 // Run: node tests/unit/coderabbit_config.test.js
 
@@ -28,6 +42,22 @@ const DOCS_CHECK = 'Docs cover the change';
 // #727: checks are looked up by NAME, never by position, so reordering the list is free.
 const CHECK_HEADINGS = { [TESTS_CHECK]: TEST_REVIEW_HEADING, [DOCS_CHECK]: DOCS_HEADING };
 const TONE_MAX = 250; // schema maxLength for tone_instructions
+// #851: each can make the app act (approve, request changes, review drafts, assign,
+// label) or inherit settings from outside the file. inheritance and early_access sit at the
+// top level; request_changes_workflow and allow_author_approval are legacy aliases.
+const FALSE_OR_ABSENT = [
+  'inheritance',
+  'early_access',
+  'reviews.request_changes_workflow',
+  'reviews.allow_author_approval',
+  'reviews.auto_review.drafts',
+  'reviews.auto_assign_reviewers',
+  'reviews.auto_approvals.approve_on_skipped_review',
+  'issue_enrichment.labeling.auto_apply_labels',
+];
+// version: the vendor validator rejects the key in any form. overrides: a bare entry drops
+// the whole file, and with auto_approvals off no entry is needed.
+const MUST_BE_ABSENT = ['version', 'reviews.auto_approvals.overrides'];
 // Built from code points so this file carries neither character itself.
 const DASHES = [0x2013, 0x2014].map((c) => String.fromCharCode(c));
 
@@ -61,6 +91,15 @@ export function checkConfig(cfg) {
     if (cfg?.reviews?.finishing_touches?.[touch]?.enabled !== false) {
       fail(`reviews.finishing_touches.${touch}.enabled must be false`);
     }
+  }
+  // #849: after the loop above on purpose, so a dropped finishing_touches object keeps
+  // reporting the first touch.
+  const emptyList = (v) => Array.isArray(v) && v.length === 0;
+  if (!emptyList(cfg?.reviews?.finishing_touches?.custom)) {
+    fail('reviews.finishing_touches.custom must be an empty list');
+  }
+  if (!emptyList(cfg?.reviews?.post_merge_actions)) {
+    fail('reviews.post_merge_actions must be an empty list');
   }
   if (cfg?.reviews?.auto_approvals?.enabled !== false) fail('reviews.auto_approvals.enabled must be false');
   if (cfg?.reviews?.auto_approvals?.allow_author_approval !== false) {
@@ -109,6 +148,39 @@ export function checkConfig(cfg) {
   }
   const tone = cfg?.tone_instructions ?? '';
   if (tone.length > TONE_MAX) fail(`tone_instructions exceeds ${TONE_MAX} characters`);
+  // #851: keys the file does not need to write, but must not loosen. "Absent" is the key
+  // not being present at all: `version: null` or `overrides: []` is present, and fails.
+  for (const key of FALSE_OR_ABSENT) {
+    const [found, value] = lookup(cfg, key);
+    if (found && value !== false) fail(`${key} must be false or absent`);
+  }
+  for (const key of MUST_BE_ABSENT) {
+    if (lookup(cfg, key)[0]) fail(`${key} must be absent`);
+  }
+  // The vendor default is ON, so dropping the line turns replies on: present and false.
+  if (cfg?.chat?.auto_reply !== false) fail('chat.auto_reply must be false');
+  // #854: same shape. The vendor default is ON, which reviews every push again; ADR 0002
+  // allows one outside round per pull request, so dropping the line must fail too.
+  if (cfg?.reviews?.auto_review?.auto_incremental_review !== false) {
+    fail('reviews.auto_review.auto_incremental_review must be false');
+  }
+  // #857: the vendor default is false (learnings on), so dropping the line must fail.
+  // code_guidelines (checked above) is a separate key and stays on.
+  if (cfg?.knowledge_base?.opt_out !== true) fail('knowledge_base.opt_out must be true');
+  // check-coderabbit-applied.mjs reads the Review info block this key switches off.
+  const [hasInfo, info] = lookup(cfg, 'reviews.review_info');
+  if (hasInfo && info !== true) fail('reviews.review_info must be true or absent');
+}
+
+// #851: [found, value] for a dotted key; found is false when any parent is missing or is
+// not an object, or the last object has no such own key.
+function lookup(cfg, dotted) {
+  let node = cfg;
+  for (const part of dotted.split('.')) {
+    if (node === null || typeof node !== 'object' || !Object.hasOwn(node, part)) return [false, undefined];
+    node = node[part];
+  }
+  return [true, node];
 }
 
 let passed = 0;
@@ -156,6 +228,14 @@ refuses('a finishing touch that pushes commits', (c) => { c.reviews.finishing_to
   'coderabbit config: reviews.finishing_touches.autofix.enabled must be false');
 refuses('finishing touches dropped (schema default is on)', (c) => { delete c.reviews.finishing_touches; },
   'coderabbit config: reviews.finishing_touches.unit_tests.enabled must be false');
+refuses('a custom finishing touch recipe', (c) => { c.reviews.finishing_touches.custom.push({ name: 'x', instructions: 'x' }); },
+  'coderabbit config: reviews.finishing_touches.custom must be an empty list');
+refuses('the custom recipes pin dropped', (c) => { delete c.reviews.finishing_touches.custom; },
+  'coderabbit config: reviews.finishing_touches.custom must be an empty list');
+refuses('a post-merge action', (c) => { c.reviews.post_merge_actions.push({ name: 'x', prompt: 'x' }); },
+  'coderabbit config: reviews.post_merge_actions must be an empty list');
+refuses('the post-merge actions pin dropped', (c) => { delete c.reviews.post_merge_actions; },
+  'coderabbit config: reviews.post_merge_actions must be an empty list');
 refuses('author approval allowed', (c) => { c.reviews.auto_approvals.allow_author_approval = true; },
   'coderabbit config: reviews.auto_approvals.allow_author_approval must be false');
 refuses('guideline reading switched off', (c) => { c.knowledge_base.code_guidelines.enabled = false; },
@@ -191,6 +271,52 @@ check('the custom checks pass in either order', () => {
 });
 refuses('a built-in check in error mode', (c) => { c.reviews.pre_merge_checks.title = { mode: 'error' }; },
   'coderabbit config: pre_merge_checks.title.mode must not be error');
+
+// #851: set a dotted key, creating missing parents, so a rule is tested whether or not the
+// committed file writes the key out.
+function put(cfg, dotted, value) {
+  const parts = dotted.split('.');
+  const last = parts.pop();
+  let node = cfg;
+  for (const part of parts) node = node[part] ??= {};
+  node[last] = value;
+}
+for (const key of FALSE_OR_ABSENT) {
+  refuses(`${key} true`, (c) => put(c, key, true), `coderabbit config: ${key} must be false or absent`);
+}
+refuses('inheritance with no value (null)', (c) => { c.inheritance = null; },
+  'coderabbit config: inheritance must be false or absent');
+refuses('drafts set to a number', (c) => { c.reviews.auto_review.drafts = 0; },
+  'coderabbit config: reviews.auto_review.drafts must be false or absent');
+refuses('drafts set to a string', (c) => { c.reviews.auto_review.drafts = 'no'; },
+  'coderabbit config: reviews.auto_review.drafts must be false or absent');
+refuses('chat.auto_reply removed (vendor default is on)', (c) => { delete c.chat.auto_reply; },
+  'coderabbit config: chat.auto_reply must be false');
+refuses('chat.auto_reply true', (c) => { c.chat.auto_reply = true; },
+  'coderabbit config: chat.auto_reply must be false');
+refuses('auto_incremental_review removed (vendor default is on)',
+  (c) => { delete c.reviews.auto_review.auto_incremental_review; },
+  'coderabbit config: reviews.auto_review.auto_incremental_review must be false');
+refuses('auto_incremental_review true', (c) => { c.reviews.auto_review.auto_incremental_review = true; },
+  'coderabbit config: reviews.auto_review.auto_incremental_review must be false');
+refuses('knowledge_base.opt_out removed (vendor default is off)', (c) => { delete c.knowledge_base.opt_out; },
+  'coderabbit config: knowledge_base.opt_out must be true');
+refuses('knowledge_base.opt_out false', (c) => { c.knowledge_base.opt_out = false; },
+  'coderabbit config: knowledge_base.opt_out must be true');
+refuses('a version key', (c) => { c.version = 2; }, 'coderabbit config: version must be absent');
+refuses('version set to null', (c) => { c.version = null; }, 'coderabbit config: version must be absent');
+refuses('an override entry', (c) => { c.reviews.auto_approvals.overrides = [{ enabled: false }]; },
+  'coderabbit config: reviews.auto_approvals.overrides must be absent');
+refuses('an empty overrides list', (c) => { c.reviews.auto_approvals.overrides = []; },
+  'coderabbit config: reviews.auto_approvals.overrides must be absent');
+refuses('review_info switched off', (c) => { c.reviews.review_info = false; },
+  'coderabbit config: reviews.review_info must be true or absent');
+check('false or absent keys may be written out as false', () => {
+  const cfg = load();
+  for (const key of FALSE_OR_ABSENT) put(cfg, key, false);
+  put(cfg, 'reviews.review_info', true);
+  checkConfig(cfg);
+});
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

@@ -35,7 +35,7 @@
  */
 const REFUSAL_BRAND = Symbol.for('actual-mcp-server.PreflightRefusal');
 
-export type RefusalKind = 'not-found' | 'out-of-range' | 'conflict' | 'locked';
+export type RefusalKind = 'not-found' | 'out-of-range' | 'conflict' | 'locked' | 'feature-disabled';
 
 /**
  * A pre-flight refusal: the operation was NOT attempted, because the request named
@@ -56,6 +56,13 @@ export class PreflightRefusal extends Error {
 }
 
 const lockedKeyRemedy = 'An operator can add or complete a BUDGET_n_* entry with this Sync ID and BUDGET_n_ENCRYPTION_PASSWORD, if every user the file is shared with may read it through this server.';
+
+/** The caller can list or select a permitted budget before retrying the operation. */
+export class NoDefaultBudgetRefusal extends PreflightRefusal {
+  constructor() {
+    super('No budget is selected and no default budget is configured. Select a budget before reading or writing.', 'conflict');
+  }
+}
 
 /** Actual grants the file, but the server has no key to open it. */
 export class LockedRefusal extends PreflightRefusal {
@@ -119,6 +126,38 @@ export class ConflictRefusal extends PreflightRefusal {
 }
 
 /**
+ * A budget setting the request depends on is switched off in THIS budget (#841: Goal templates,
+ * ADR 0004). The operator may have published the tool (MCP_EXPERIMENTAL) while the budget still has
+ * the feature off, and upstream does not enforce its own flag, so the adapter refuses before the
+ * first send. Nothing was changed; the message tells the user which setting to turn on.
+ */
+export class FeatureDisabledRefusal extends PreflightRefusal {
+  constructor(message: string) {
+    super(message, 'feature-disabled');
+  }
+}
+
+/**
+ * Upstream finished a request and REPORTED a domain problem in its reply (#841: `template-errors`
+ * after a template write started). The message carries upstream's own text, which is built from
+ * user content (category names, note lines), so it must never be read by a message-matching
+ * classifier: a note line containing "timed out" would otherwise look like a network failure and
+ * tear the session's connection down. `isRetryableError` returns false for this class.
+ */
+export class UpstreamReportedError extends Error {
+  readonly upstreamReported = true as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'UpstreamReportedError';
+  }
+}
+
+export function isUpstreamReportedError(error: unknown): error is UpstreamReportedError {
+  if (error instanceof UpstreamReportedError) return true;
+  return typeof error === 'object' && error !== null && (error as { upstreamReported?: unknown }).upstreamReported === true;
+}
+
+/**
  * The check a tool uses to decide "structured refusal" versus "rethrow". Prefer this over
  * a bare `instanceof` so the brand fallback above applies.
  */
@@ -132,7 +171,7 @@ export function isPreflightRefusal(error: unknown): error is PreflightRefusal {
 }
 
 /** The server setting that can hide a registered tool (#483, #671). MCP_TOOLS only adds tools. */
-export type ToolUnavailableSetting = 'MCP_TOOLSETS' | 'MCP_READ_ONLY' | 'MCP_TOOL_SURFACE';
+export type ToolUnavailableSetting = 'MCP_TOOLSETS' | 'MCP_READ_ONLY' | 'MCP_TOOL_SURFACE' | 'MCP_EXPERIMENTAL';
 
 /**
  * A registered tool exists but this process does not publish it (#483), so the call is
@@ -154,12 +193,15 @@ export class ToolUnavailableError extends Error {
   /**
    * @param surface the MCP_TOOL_SURFACE value, named in the message for that setting only.
    * @param scope see the field; defaults to `tool`.
+   * @param feature the experimental feature the tool belongs to, named in the message for MCP_EXPERIMENTAL only.
    */
-  constructor(tool: string, setting: ToolUnavailableSetting, surface?: string, scope: 'tool' | 'action' = 'tool') {
+  constructor(tool: string, setting: ToolUnavailableSetting, surface?: string, scope: 'tool' | 'action' = 'tool', feature?: string) {
     super(
       setting === 'MCP_READ_ONLY'
         ? `Tool "${tool}" is not available: it can change state and this server runs with MCP_READ_ONLY=true.`
-        : setting === 'MCP_TOOL_SURFACE'
+        : setting === 'MCP_EXPERIMENTAL'
+          ? `Tool "${tool}" is not available: ${scope === 'action' ? 'that action' : 'it'} belongs to the experimental feature "${feature ?? 'unknown'}", which this server does not enable (MCP_EXPERIMENTAL).`
+          : setting === 'MCP_TOOL_SURFACE'
           ? `Tool "${tool}" is not available: this server publishes the ${surface ?? 'configured'} tool surface (MCP_TOOL_SURFACE).${
             surface === 'compact'
               ? ' The legacy tools are published only with MCP_TOOL_SURFACE=legacy.'

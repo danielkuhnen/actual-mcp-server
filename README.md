@@ -79,6 +79,8 @@ grep '^MCP_SSE_AUTHORIZATION=' .env
 
 The last line prints the Bearer token your client sends. It never overwrites a value you set, except a token that is missing, duplicated or shorter than 32 characters, so it is safe to run again.
 
+HTTP deployments using OIDC, Actual-derived permissions and budget discovery can omit the default Sync ID. See the [shared-budget guide](docs/guides/multiple-budgets.md#discover-shared-budgets).
+
 **2. Fill in `.env`:** `ACTUAL_PASSWORD`, `ACTUAL_BUDGET_SYNC_ID` (Actual: Settings, Show advanced settings, Sync ID) and `ACTUAL_SERVER_URL`. The URL is read inside the container, where `localhost` is the container itself: use your Actual server's LAN address or domain, or `http://host.docker.internal:5006` when Actual runs on the Docker host.
 
 **3. Start the server** from the same directory:
@@ -122,12 +124,12 @@ npx actual-mcp-server --http
 ## Verify your setup
 
 1. In a new conversation in your client, ask: "List my Actual Budget accounts and their balances." You should get your accounts back.
-2. Over HTTP, `tools/list` should return **15 tools over 85 operations** (the default compact surface; 85 is the legacy surface under `MCP_TOOL_SURFACE=legacy`). The count comes from that HTTP check: the stdio `initialize` probe lists no tools.
+2. Over HTTP, `tools/list` should return **15 tools over 89 operations** (the default compact surface; 85 is the legacy surface under `MCP_TOOL_SURFACE=legacy`). The count comes from that HTTP check: the stdio `initialize` probe lists no tools.
 3. For a stdio client, check the server by hand before blaming the client: send one `initialize` request and look for `serverInfo` in the reply. The command is in [verify your setup](docs/guides/clients/README.md#verify) in the client guide.
 
 ## Under the hood
 
-**15 tools over 85 operations** covering accounts, transactions, budgets, rules, schedules and more, over stdio or HTTP, with Bearer token or OIDC auth, per-user budget access, up to 15 concurrent sessions, and automatic retry of transient Actual errors (3 attempts, exponential backoff; deletes and merges are never retried).
+**15 tools over 89 operations** covering accounts, transactions, budgets, rules, schedules and more, over stdio or HTTP, with Bearer token or OIDC auth, per-user budget access, up to 15 concurrent sessions, and automatic retry of transient Actual errors (3 attempts, exponential backoff; deletes and merges are never retried).
 
 ## Privacy
 
@@ -180,7 +182,7 @@ Amounts are integer cents and dates are `YYYY-MM-DD` strings. Each tool takes an
 
 ### Reducing the tool surface
 
-By default the server serves 15 tools over 85 operations (the compact surface, `MCP_TOOL_SURFACE=compact`). Set `MCP_TOOL_SURFACE=legacy` to publish the 85 `actual_*` tools instead; the toolset names and counts in the table below are operations, and a compact tool is listed when at least one operation behind it is selected. A call to an operation a toolset leaves out is refused naming `MCP_TOOLSETS`. A tool that is not published is also refused if a client calls it by name.
+By default the server serves 15 tools over 89 operations (the compact surface, `MCP_TOOL_SURFACE=compact`). Set `MCP_TOOL_SURFACE=legacy` to publish the 85 `actual_*` tools instead; the toolset names and counts in the table below are operations, and a compact tool is listed when at least one operation behind it is selected. A call to an operation a toolset leaves out is refused naming `MCP_TOOLSETS`. A tool that is not published is also refused if a client calls it by name. Four experimental operations need `MCP_EXPERIMENTAL=budget_automations`.
 
 <!-- BEGIN GENERATED: tools-summary -->
 <!-- Generated from dist/src/lib/toolsets.js by `npm run docs:gen`. Do not edit. -->
@@ -189,7 +191,7 @@ By default the server serves 15 tools over 85 operations (the compact surface, `
 | `context` | 14 | Orientation, lookups and server information |
 | `transactions` | 14 | Transaction reads, create, update, delete, import and transfers |
 | `analysis` | 7 | Summaries, aggregates and balances |
-| `budget` | 10 | Budget months, amounts, carryover, holds, transfers, batch updates and notes |
+| `budget` | 14 | Budget months, amounts, carryover, holds, transfers, batch updates and notes |
 | `rules` | 7 | Rules and payee rules, including `actual_rules_create_batch` |
 | `schedules` | 5 | Scheduled transactions |
 | `structure` | 21 | Accounts, account groups, categories, category groups, payees and tags |
@@ -200,7 +202,7 @@ On the default compact surface the `chat` preset publishes 6 tools: `get_context
 
 With `MCP_TOOL_SURFACE=legacy` the `chat` preset publishes 16 tools: `actual_get_context`, `actual_query_run`, `actual_transactions_update_batch`, `actual_budget_updates_batch`, `actual_rules_create_batch`, `actual_transactions_create`, `actual_transactions_update`, `actual_transactions_delete`, `actual_rules_create`, `actual_budgets_transfer`, `actual_budgets_set_amount`, `actual_budgets_get_month`, `actual_budgets_get_months`, `actual_server_info`, `actual_server_get_version` and `actual_preferences_get`.
 
-`MCP_READ_ONLY=true` publishes 6 compact tools (`get_context`, `list_entities`, `search_transactions`, `summarize_transactions`, `list_budget_months` and `run_query`); every tool that can write is hidden whole. With `MCP_TOOL_SURFACE=legacy` it hides and refuses 48 write-capable tools and leaves 37 published.
+`MCP_READ_ONLY=true` publishes 6 compact tools (`get_context`, `list_entities`, `search_transactions`, `summarize_transactions`, `list_budget_months` and `run_query`); every tool that can write is hidden whole. With `MCP_TOOL_SURFACE=legacy` it hides and refuses 51 write-capable tools and leaves 37 published.
 <!-- END GENERATED: tools-summary -->
 
 How large the `tools/list` response is for each choice, so you can pick for a small tool budget:
@@ -209,11 +211,11 @@ How large the `tools/list` response is for each choice, so you can pick for a sm
 <!-- Generated from scripts/docs/tools-list-sizes.json by `npm run docs:gen`. Do not edit. -->
 | Configuration | Tools | `tools/list` bytes | KiB |
 |---------------|-------|--------------------|-----|
-| Compact surface (default) | 15 | 44852 | 43.8 |
-| Compact, `MCP_TOOLSETS=chat` | 6 | 14697 | 14.4 |
+| Compact surface (default) | 15 | 44680 | 43.6 |
+| Compact, `MCP_TOOLSETS=chat` | 6 | 14639 | 14.3 |
 | Compact, `MCP_READ_ONLY=true` | 6 | 18207 | 17.8 |
-| `MCP_TOOL_SURFACE=legacy` | 85 | 127058 | 124.1 |
-| Legacy, `MCP_TOOLSETS=chat` | 16 | 29236 | 28.6 |
+| `MCP_TOOL_SURFACE=legacy` | 85 | 127572 | 124.6 |
+| Legacy, `MCP_TOOLSETS=chat` | 16 | 29750 | 29.1 |
 | Legacy, `MCP_READ_ONLY=true` | 37 | 46242 | 45.2 |
 
 Measured offline, as the server builds the list (the bytes of the `tools/list` result, not an estimate); reproduce with `node scripts/measure-tools-list-size.mjs`.
@@ -257,7 +259,7 @@ None yet: the server offers tools and prompts only.
 |----------|----------|-------------|
 | `ACTUAL_SERVER_URL` | Yes | URL of your Actual Budget server, as seen from where the MCP server runs. Inside a container `localhost` is the container itself: use the host's address, the container name on a shared Docker network, or `http://host.docker.internal:5006` |
 | `ACTUAL_PASSWORD` | Yes | Login password for your Actual Budget **server** (not the budget encryption password) |
-| `ACTUAL_BUDGET_SYNC_ID` | Yes | Budget Sync ID from Actual (Settings then Sync ID) |
+| `ACTUAL_BUDGET_SYNC_ID` | Except HTTP OIDC discovery | Budget Sync ID from Actual (Settings then Sync ID) |
 | `ACTUAL_BUDGET_PASSWORD` | No | Encryption password for an end-to-end encrypted budget |
 | `MCP_BRIDGE_PORT` | No | Port the MCP server listens on |
 | `MCP_SSE_AUTHORIZATION` | No | Static Bearer token clients must send (the raw token, not `Bearer ...`); highly recommended in production |
@@ -270,7 +272,7 @@ Every variable, with its type and default: [configuration reference](docs/refere
 ## Documentation
 
 - [Documentation index](docs/README.md): every page.
-- [Connect a client](docs/guides/clients/README.md), [deployment](docs/guides/deployment.md), [authentication](docs/guides/authentication.md), [upgrading](docs/guides/upgrading.md), [troubleshooting](docs/guides/troubleshooting.md).
+- [Troubleshooting](docs/guides/troubleshooting.md). Client setup, deployment, authentication and upgrading are linked in their sections above.
 - [Architecture](docs/explanation/architecture.md), [testing and reliability](docs/development/testing-and-reliability.md).
 
 ## Contributing
@@ -291,4 +293,4 @@ MIT, see [LICENSE](LICENSE). Built on [Actual Budget](https://actualbudget.org/)
 
 ---
 
-**Version:** 0.36.1 | **Tool Count:** 85 (verified LibreChat-compatible)
+**Version:** 0.42.1 | **Tool Count:** 89 (verified LibreChat-compatible)

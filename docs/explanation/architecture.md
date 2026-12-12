@@ -142,7 +142,7 @@ lock, so checking permissions preserves any budget another session has open.
 
 ### Tool Definitions
 
-85 tools organized by category:
+89 tools organized by category:
 
 ```
 src/tools/
@@ -196,6 +196,10 @@ src/tools/
 ├── budget_updates_batch.ts
 ├── preferences_get.ts                   # Preferences (#333)
 ├── categories_get.ts                   # Categories
+├── categories_get_automations.ts       # #840: experimental, published only with MCP_EXPERIMENTAL=budget_automations
+├── budgets_apply_templates.ts          # #841: experimental write, same feature; sends through the adapter's internal-send seam
+├── budgets_run_cleanup.ts              # #841: experimental write, same feature
+├── categories_set_automations.ts       # #842: experimental write, same feature; saves the editor form through the internal-send seam
 ├── categories_create.ts
 ├── categories_update.ts
 ├── categories_delete.ts
@@ -358,7 +362,7 @@ actual-mcp-server/
 │   │   ├── setup.ts              # OIDC/JWKS factory (AUTH_PROVIDER=oidc)
 │   │   └── budget-acl.ts         # Per-user budget ACL (email/sub/group)
 │   │
-│   ├── tools/                    # MCP tool definitions (85 tools + index.ts)
+│   ├── tools/                    # MCP tool definitions (89 tools + index.ts)
 │   │   ├── server_info.ts        # Server info
 │   │   ├── session_*.ts          # Session management
 │   │   ├── accounts_*.ts         # Accounts
@@ -390,7 +394,7 @@ actual-mcp-server/
 │   ├── e2e/                      # End-to-end tests (Playwright)
 │   │   ├── mcp-client.playwright.spec.ts  # Protocol compliance tests
 │   │   ├── docker.e2e.spec.ts             # Docker smoke tests
-│   │   ├── docker-all-tools.e2e.spec.ts   # All-tools Docker E2E (~80 named tests, all 85 tools)
+│   │   ├── docker-all-tools.e2e.spec.ts   # All-tools Docker E2E (~80 named tests, all 89 tools)
 │   │   ├── run-docker-e2e.sh              # Docker test orchestrator
 │   │   └── (#366: the suites/ tree was removed. It never executed, and every doc that
 │   │        named it now points at docker-all-tools.e2e.spec.ts instead)
@@ -452,7 +456,7 @@ actual-mcp-server/
 5. Tool Registry Initialization
    └─> src/actualToolsManager.ts loads all tools
    └─> Validates tool schemas
-   └─> Registers 85 tools (15 published on the default compact surface)
+   └─> Registers 89 tools (15 published on the default compact surface)
 
 6. MCP Connection Setup
    └─> Create ActualMCPConnection instance
@@ -524,8 +528,10 @@ the Zod default. The README carries only a short summary of the common variables
 # Actual Budget connection
 ACTUAL_SERVER_URL=http://localhost:5006
 ACTUAL_PASSWORD=your_password
-ACTUAL_BUDGET_SYNC_ID=your_sync_id
+ACTUAL_BUDGET_SYNC_ID=your_sync_id    # Required for stdio and for HTTP without OIDC budget discovery
 ```
+
+HTTP deployments with `AUTH_PROVIDER=oidc`, `AUTH_BUDGET_ACL_SOURCE=actual` and `AUTH_BUDGET_DISCOVERY=true` may omit the Sync ID. Actual supplies each user’s granted budgets.
 
 #### Server Configuration
 
@@ -607,7 +613,7 @@ Validated by a Zod schema in `src/config.ts`. The snippet below is illustrative,
 export const configSchema = z.object({
   ACTUAL_SERVER_URL: z.string().url(),
   ACTUAL_PASSWORD: z.string().min(1),
-  ACTUAL_BUDGET_SYNC_ID: z.string().min(1),
+  ACTUAL_BUDGET_SYNC_ID: z.string().optional(), // src/config.ts requires a nonempty value outside discovery
   MCP_BRIDGE_DATA_DIR: z.string().default('./actual-data'),
   MCP_BRIDGE_PORT: z.string().default('3600'),
   MCP_TRANSPORT_MODE: z.enum(['--http']).default('--http'),
@@ -735,7 +741,7 @@ DEFAULT_CONCURRENCY_LIMIT = 5   // max simultaneous API calls
 
 ### Monitoring
 
-- **Health Endpoint**: `/health` returns `{"status":"ok","initialized":true}` plus pool counts (never session ids)
+- `/health` reports initialization and aggregate pool counts. With no default Sync ID, a successful service login returns HTTP 200 with `status: "ok"` and `initialized: true`. A failed login returns HTTP 503 with `status: "not-initialized"`, `initialized: false` and a fixed reason code. The probe leaves open budgets alone. Its 60-second failure cache is private to health.
 - **Metrics Endpoint**: `/metrics` exposes Prometheus metrics
 - **Structured Logging**: Winston with daily rotation
 
@@ -751,7 +757,7 @@ DEFAULT_CONCURRENCY_LIMIT = 5   // max simultaneous API calls
 `ActualConnectionPool` is the single source of truth for session liveness and idle timing. There is one idle timer and one `SESSION_IDLE_TIMEOUT_MINUTES` value for the whole process, consumed only by the pool.
 
 - **Ownership split**: the pool owns the `connections` map, per-session `lastActivity`, the idle sweep timer, and the idle threshold. `httpServer` owns only the `transports` map (one StreamableHTTP transport object per session) plus `sessionInitPromises` (transport-init coordination). Since #530 `httpServer` also registers every session it serves with the pool (`registerSession`, beside `transports.set`, only when pooling is on), so the pool times a session even while it has no entry for it.
-- **Per-request activity**: on every request `httpServer` calls `connectionPool.touch(sessionId)` so the pool's idle clock reflects real usage. Liveness for serving is decided purely by transport presence: the eviction listener (below) removes the transport the moment a session is genuinely evicted, so a missing transport means expired. `httpServer` deliberately does NOT additionally gate on `connectionPool.isLive()`, because a pool entry can be legitimately absent while the MCP session is still usable (after a transient infra error the adapter drops the pool entry without evicting the transport; later calls run through the legacy fallback, and only a `switchBudget` slow path recreates the entry). `isLive()` remains a pool query method for diagnostics. An entry-less session is not timeless, though (#530): `touch` also stamps the session's registration, and the sweep reaps a registered session that has no entry and was not served for one idle window (listener reason `orphaned`, one `Transport torn down for orphaned session` line per session). A session with a POST still in flight is never reaped, however long the request runs: `httpServer` brackets each POST with `beginRequest` and, when the response finishes or is torn down (`stream.finished`, which also fires for a response the client closed during the init wait), `endRequest`, and the idle window restarts when the request ends. An open GET event stream does not count: it is idle by nature.
+- **Per-request activity**: on every request `httpServer` calls `connectionPool.touch(sessionId)` so the pool's idle clock reflects real usage. Liveness for serving is decided purely by transport presence: the eviction listener (below) removes the transport the moment a session is genuinely evicted, so a missing transport means expired. `httpServer` deliberately does NOT additionally gate on `connectionPool.isLive()`, because a pool entry can be legitimately absent while the MCP session is still usable (after a transient infra error the adapter drops the pool entry without evicting the transport; later calls run through the legacy fallback, and only a `switchBudget` slow path recreates the entry). `isLive()` remains a pool query method for diagnostics. An entry-less session is not timeless, though (#530): `touch` also stamps the session's registration, and the sweep reaps a registered session that has no entry and was not served for one idle window (listener reason `orphaned`, one `Transport torn down for orphaned session` line per session). A session with a POST still in flight is never reaped, by the orphan sweep or (since #619) by the idle sweep, however long the request runs: `httpServer` brackets each POST with `beginRequest` and, when the response finishes or is torn down (`stream.finished`, which also fires for a response the client closed during the init wait), `endRequest`, and the idle window restarts when the request ends. An open GET event stream does not count: it is idle by nature.
 - **Eager teardown via eviction callback**: when the pool removes a session (idle sweep or explicit `session_close` / server shutdown) it fires a registered eviction listener. `httpServer` registers one that closes the transport and deletes its `transports` / `sessionInitPromises` entries, so both tables change in the same window. The mechanism is callback-based eager teardown, not lazy query-on-demand: a lazily-cleaned table would leak transport objects for sessions a client abandons without reconnecting.
 - **Client-initiated end (#563)**: a client may end its session with HTTP `DELETE` on the MCP path and its `Mcp-Session-Id` (MCP spec 2025-11-25, Session Management). The route applies the same auth gate and ownership rule as POST (a non-owner gets the unknown-id 404 byte for byte), lets the SDK validate `MCP-Protocol-Version`, and shuts the pool entry down (without evicting) in the transport's `onsessionclosed` callback, which the SDK awaits before it answers 200, so the slot is free when the client hears the session ended. That shutdown runs under the api mutex (#392), so another session's call in flight finishes first. Only after the 200 does the route tear the session down itself, logged as `Transport torn down for closed session`. The teardown is direct rather than through the eviction listener because the listener never fires with pooling off or for an entry already dropped. A write still queued for the session when it ends is refused rather than run, because its budget selection is already released (#564) and it would otherwise land on the default budget. Any other method on the path answers 405 with `Allow: GET, POST, DELETE`.
 - **Session owner**: `httpServer` records the principal that initialized each session (`src/lib/session-owners.ts`) when it registers the transport, and forgets it in the same eviction listener. The owner is kept beside the transport, not on the pool entry, because a pool entry is recycled during one MCP session (see the next bullet). POST, GET and DELETE refuse a session id whose owner is not the request's principal, and the session tools list and close only the caller's own sessions.

@@ -24,7 +24,7 @@ tests/e2e/
 ├── tsconfig.json                      ← typecheck project for this dir (npm run typecheck:e2e)
 ├── compact-surface.e2e.spec.ts        ← the compact leg (#681): the 15-tool surface over stdio,
 │                                         project docker-e2e-compact-stdio, Step 6c
-└── docker-all-tools.e2e.spec.ts      ← Comprehensive coverage of all 85 tools; the ONLY
+└── docker-all-tools.e2e.spec.ts      ← Comprehensive coverage of all 89 tools; the ONLY
                                         file that carries E2E assertions (see the #366 note)
 ```
 
@@ -32,6 +32,7 @@ Also see:
 - `tests/shared/e2e-helpers.ts` — shared HTTP/MCP helpers (`waitForMCPHealth`, `retryRequest`,
   `callTool`, `extractResult`) imported by all spec files. Canonical source for `extractResult`.
 - `tests/shared/mcp-protocol.js` — JS mirror of `extractResult` for plain-JS manual test suites.
+- `tests/e2e/enable-goal-templates.mjs`: run by both bootstrap containers in `compose.yaml` after the budget is created (#841). It turns the Goal templates setting on in the test budget (the synced preference `flags.goalTemplatesEnabled`) and syncs, so the `apply_templates` and `run_cleanup` rows run against a budget that has the feature on. It imports the DEFAULT export of `@actual-app/api`: a namespace import leaves `internal` null.
 
 ---
 
@@ -78,7 +79,7 @@ logs before tearing the stack down.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_SERVER_URL` | `http://mcp-server-test:3600` | MCP server URL |
-| `EXPECTED_TOOL_COUNT` | `85` | Expected tool count (must match `actualToolsManager.ts`) |
+| `EXPECTED_TOOL_COUNT` | `89` | Expected tool count (must match `actualToolsManager.ts`) |
 | `USE_DOCKER_MCP_SERVER` | `true` | Set to `false` to spawn a local server (mcp-client spec only) |
 | `MCP_E2E_TOOL_SURFACE` | unset | Read by `stdio-client.ts` (#681): when set (the compact leg sets `compact`), it passes `-e MCP_TOOL_SURFACE=<value>` to the `docker exec` that starts the stdio server, so the spec sees that surface. Unset leaves the server default |
 
@@ -152,7 +153,7 @@ streaming, and session lifecycle.
 
 ### `compact-surface.e2e.spec.ts` (#681)
 
-**Purpose:** the default compact surface end to end: 15 tools over 85 operations.
+**Purpose:** the default compact surface end to end: 15 tools over 89 operations.
 
 - Runs as project `docker-e2e-compact-stdio` in Step 6c of `run-docker-e2e.sh`, over stdio from the host
 - `MCP_E2E_TOOL_SURFACE=compact` makes `stdio-client.ts` start the server with `MCP_TOOL_SURFACE=compact`
@@ -161,7 +162,7 @@ streaming, and session lifecycle.
 
 ### `docker-all-tools.e2e.spec.ts`
 
-**Purpose:** Comprehensive named tests for all 85 tools: success paths plus error and negative paths.
+**Purpose:** Comprehensive named tests for all 89 tools: success paths plus error and negative paths.
 
 - Every test is **self-provisioning** (#375): it asks `fixtures.ts` for what it needs, and
   everything it creates is removed in fixture teardown, which runs even when the test fails

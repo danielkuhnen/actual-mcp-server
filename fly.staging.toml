@@ -5,9 +5,10 @@
 #
 # Each person signs in with OAuth through Fiwell's Auth0 tenant, the same login
 # they use in Fiwell itself. The server validates Auth0 JWT access tokens issued
-# for the Auth0 API whose identifier is OIDC_RESOURCE, asks Auth0's UserInfo
-# endpoint who the caller is (their email), and serves only the budgets the
-# Fiwell sync-server shares with that user (AUTH_BUDGET_ACL_SOURCE=actual).
+# for the Auth0 API whose identifier is OIDC_RESOURCE, reads the caller's email
+# from the token's `fiwell_email` claim (added by an Auth0 Action), and serves
+# only the budgets the Fiwell sync-server shares with that user
+# (AUTH_BUDGET_ACL_SOURCE=actual).
 # Adding a person needs no change here: they need a Fiwell user and a budget.
 #
 # The MCP itself logs in to the sync-server with the server password, which
@@ -47,9 +48,13 @@ primary_region = 'fra'
   # Budgets come from the Fiwell sync-server's own sharing, per signed-in user.
   AUTH_BUDGET_ACL_SOURCE = 'actual'
   AUTH_BUDGET_DISCOVERY = 'true'
-  # Auth0 access tokens carry no email; Fiwell names its OpenID users by email.
-  AUTH_BUDGET_ACL_IDENTITY_SOURCE = 'userinfo'
-  # Advertised so claude.ai asks for them; UserInfo needs openid, the email needs email.
+  # Fiwell names its OpenID users by email. Auth0 access tokens carry no email by
+  # default, so an Auth0 Action adds it as the `fiwell_email` claim on tokens for
+  # this API (see FIWELL.md). Reading it from the token works whatever scopes the
+  # AI client asked for: claude.ai asks only for offline_access, so the UserInfo
+  # endpoint refused its tokens.
+  AUTH_BUDGET_ACL_IDENTITY_SOURCE = 'token'
+  AUTH_BUDGET_ACL_CLAIM = 'fiwell_email'
   OIDC_SCOPES_SUPPORTED = 'openid,email'
   MCP_BRIDGE_PORT = '3600'
   MCP_BRIDGE_PUBLIC_HOST = 'fiwell-v2-mcp-staging.fly.dev'

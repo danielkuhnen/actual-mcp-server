@@ -14,6 +14,7 @@
 import api from '@actual-app/api';
 import logger from '../logger.js';
 import config from '../config.js';
+import { getDefaultBudget } from './actual-adapter/configured-budgets.js';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -218,7 +219,8 @@ class ActualConnectionPool {
    */
   forgetSession(sessionId: string): void {
     this.registered.delete(sessionId);
-    this.admissions.delete(sessionId);
+    // A discovery-only session can end before getConnection takes over its slot.
+    this.releaseAdmission(sessionId);
   }
 
   /**
@@ -355,9 +357,8 @@ class ActualConnectionPool {
   }
 
   /**
-   * #577: give back everything an initialize that never registered took: its slot and its
-   * per-principal admission. Idempotent. A session that did register keeps its admission until
-   * `forgetSession`.
+   * Give back both the global reservation and any per-principal admission on failed
+   * initialize or session teardown. Idempotent after getConnection takes over the slot.
    */
   releaseAdmission(sessionId: string): void {
     this.reservations.delete(sessionId);
@@ -447,7 +448,7 @@ class ActualConnectionPool {
 
     const SERVER_URL = budgetOverride?.serverUrl ?? config.ACTUAL_SERVER_URL;
     const PASSWORD = budgetOverride?.password ?? config.ACTUAL_PASSWORD;
-    const BUDGET_SYNC_ID = budgetOverride?.syncId ?? config.ACTUAL_BUDGET_SYNC_ID;
+    const BUDGET_SYNC_ID = budgetOverride?.syncId ?? getDefaultBudget().syncId;
     // #571: an override carries its own budget's encryption password, absent included. Falling back
     // to the default budget's would bind a budget from another server to a password it never had.
     const BUDGET_PASSWORD = budgetOverride ? budgetOverride.encryptionPassword : process.env.ACTUAL_BUDGET_PASSWORD;
@@ -557,64 +558,6 @@ class ActualConnectionPool {
   }
 
   /**
-   * Get or create the shared/fallback connection (for backward compatibility)
-   */
-  async getSharedConnection(): Promise<void> {
-    if (this.sharedConnection?.initialized) {
-      this.sharedConnection.lastActivity = Date.now();
-      return;
-    }
-
-    logger.info('[ConnectionPool] Creating shared Actual connection');
-    
-    const SERVER_URL = config.ACTUAL_SERVER_URL;
-    const PASSWORD = config.ACTUAL_PASSWORD;
-    const BUDGET_SYNC_ID = config.ACTUAL_BUDGET_SYNC_ID;
-    const BUDGET_PASSWORD = process.env.ACTUAL_BUDGET_PASSWORD;
-    const DATA_DIR = config.MCP_BRIDGE_DATA_DIR || DEFAULT_DATA_DIR;
-
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-
-    try {
-      // #390 round 2: same reasoning as getConnection above; this mutates the same
-      // process-global singleton, so it takes the same mutex.
-      await withApiLock(async () => {
-      // Bound the session-open init/download (#270), same as getConnection.
-      await initApiLoggedIn(DATA_DIR, { serverUrl: SERVER_URL, password: PASSWORD || '' }, 'pool init');
-
-      // #390: the shared tracked loader, not a hand-written download. It clears the record
-      // BEFORE starting and keeps an abandoned load registered, so a session-open download that
-      // outruns ACTUAL_OP_TIMEOUT_MS cannot silently re-point the singleton later.
-      await loadBudgetTracked(BUDGET_SYNC_ID, BUDGET_PASSWORD, 'pool downloadBudget');
-
-      // Mark live only after a successful download (#270): avoids the poisoning
-      // window where a stalled/failed download would leak isApiInitialized=true.
-      setApiInitialized(true);
-      }); // #390: end of the api-mutex block.
-
-      this.sharedConnection = {
-        sessionId: 'shared',
-        initialized: true,
-        lastActivity: Date.now(),
-        dataDir: DATA_DIR,
-        serverUrl: SERVER_URL,
-        password: PASSWORD,
-        encryptionPassword: BUDGET_PASSWORD,
-        syncId: BUDGET_SYNC_ID,
-      };
-
-      logger.info('[ConnectionPool] Shared connection ready');
-
-    } catch (err) {
-      logger.error('[ConnectionPool] Failed to initialize shared connection:', err);
-      setApiInitialized(false);
-      throw err;
-    }
-  }
-
-  /**
    * Shutdown connection for a specific session.
    *
    * `opts.evict` controls whether eviction listeners fire (#167). Pass `true`
@@ -704,6 +647,16 @@ class ActualConnectionPool {
     // queued keeps its connection instead of being closed mid-conversation.
     if (opts.onlyIfExpired && conn && !this.isExpired(conn)) {
       logger.debug(`[ConnectionPool] ${sessionId} was touched while waiting for the api lock; not evicting`);
+      return;
+    }
+    // #619: a session with a request still in flight is not idle, however old its last stamp is.
+    // beginRequest stamps once, at the START of a request, and a bank sync may now run for
+    // ACTUAL_BANK_SYNC_TIMEOUT_MS (default 5 minutes, the default idle window) while requests of
+    // other sessions wait behind it for the api lock. The re-check above runs when that lock is
+    // released, BEFORE endRequest has stamped the session again, so without this the sweep closed
+    // a session whose answer was about to be written. Same rule as the orphan sweep (#530).
+    if (opts.onlyIfExpired && this.inFlight.has(sessionId)) {
+      logger.debug(`[ConnectionPool] ${sessionId} has a request in flight; not evicting`);
       return;
     }
 
@@ -891,7 +844,8 @@ class ActualConnectionPool {
         // #392 review: RE-CHECK expiry, because the decision above was taken before the lock and
         // the eviction now waits for it. Before #392 that wait was effectively zero; since #378
         // made drains sequential, one lock hold is the SUM of a batch's operations, so it is
-        // bounded only by batch length times ACTUAL_OP_TIMEOUT_MS. A session that was idle when
+        // bounded only by batch length times ACTUAL_OP_TIMEOUT_MS (#619: or by one bank sync,
+        // ACTUAL_BANK_SYNC_TIMEOUT_MS plus its trailing sync). A session that was idle when
         // marked can be active again by the time the lock arrives, and evicting it then closes
         // its transport mid-conversation. Deciding and acting on the same side of the mutex is
         // what makes the decision mean anything.

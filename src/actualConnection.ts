@@ -3,10 +3,12 @@ import path from 'path';
 import os from 'os';
 import api from '@actual-app/api';
 import { loadBudgetTracked } from './lib/budgetLoader.js';
+import { requestContext } from './lib/requestContext.js';
 import { withApiLock } from './lib/apiLock.js';
 import { initApiLoggedIn } from './lib/apiLogin.js';
 import logger from './logger.js';
 import config from './config.js';
+import { getDefaultBudget } from './lib/actual-adapter/configured-budgets.js';
 import { connectionPool, type AdmissionResult } from './lib/ActualConnectionPool.js';
 import { createModuleLogger } from './lib/loggerFactory.js';
 
@@ -46,7 +48,7 @@ export async function connectToActual() {
   try {
   const SERVER_URL = config.ACTUAL_SERVER_URL;
   const PASSWORD = config.ACTUAL_PASSWORD;
-  const BUDGET_SYNC_ID = config.ACTUAL_BUDGET_SYNC_ID;
+  const BUDGET_SYNC_ID = getDefaultBudget().syncId;
   const BUDGET_PASSWORD = process.env.ACTUAL_BUDGET_PASSWORD; // optional for E2E encrypted budgets
   const TEST_ACTUAL_CONNECTION = process.argv.includes('--test-actual-connection');
 
@@ -155,6 +157,17 @@ export async function connectToActualForSession(
   budget?: { serverUrl: string; password: string; syncId: string; encryptionPassword?: string },
 ) {
   if (!useConnectionPool) {
+    // The shared connection uses the environment default. A discovery session may
+    // only open its selected file, including when connection pooling is disabled.
+    if (budget && config.AUTH_BUDGET_DISCOVERY && requestContext.getStore()?.discoveredBudgets) {
+      return withApiLock(async () => {
+        const dataDir = config.MCP_BRIDGE_DATA_DIR || DEFAULT_DATA_DIR;
+        fs.mkdirSync(dataDir, { recursive: true });
+        await initApiLoggedIn(dataDir, budget, 'discovery session open');
+        await loadBudgetTracked(budget.syncId, budget.encryptionPassword);
+        initialized = true;
+      });
+    }
     // Fallback to shared connection
     return connectToActual();
   }

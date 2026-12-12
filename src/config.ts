@@ -31,7 +31,7 @@ export function parseStrictByteSize(value: string): number | null {
 export const configSchema = z.object({
   ACTUAL_SERVER_URL: z.string().url(),
   ACTUAL_PASSWORD: z.string().default(''),
-  ACTUAL_BUDGET_SYNC_ID: z.string().min(1),
+  ACTUAL_BUDGET_SYNC_ID: z.string().optional(),
   // Optional per-budget encryption password (leave unset for unencrypted budgets)
   ACTUAL_BUDGET_PASSWORD: z.string().optional(),
   // #270: bound every upstream Actual API operation (api.init, downloadBudget,
@@ -80,6 +80,25 @@ export const configSchema = z.object({
   ACTUAL_IMPORT_TIMEOUT_MS: z.string().default('600000').transform(val => {
     const n = parseInt(val, 10);
     if (!Number.isFinite(n) || n < 0) return 600000;
+    if (n === 0) return 0;
+    return Math.min(Math.max(n, 250), 2147483647);
+  }),
+  /**
+   * #619: a separate bound for BANK SYNC, the other operation that is long by nature.
+   *
+   * The provider call is awaited inside the api lock, and upstream's own bounds for it are longer
+   * than the general 30 seconds: SimpleFIN 60 s for one account and 300 s for a batch, Pluggy.ai
+   * 60 s, GoCardless none (@actual-app/api 26.11.0). At the general bound a sync upstream still
+   * considered healthy was reported as "timed out" while its import kept running. The default is
+   * upstream's longest bound for ONE provider request; an all-accounts sync over several providers
+   * runs them in turn and can exceed it, which is why it is configurable. While it runs, a queued
+   * write that waits longer than ACTUAL_OP_TIMEOUT_MS for the lock is rejected as never run (see
+   * processWriteQueue), because a write landing after its client gave up gets retried and doubled. Same parse and clamp as the two bounds above; 0 disables it,
+   * which lets one stalled provider hold the process-global api mutex indefinitely.
+   */
+  ACTUAL_BANK_SYNC_TIMEOUT_MS: z.string().default('300000').transform(val => {
+    const n = parseInt(val, 10);
+    if (!Number.isFinite(n) || n < 0) return 300000;
     if (n === 0) return 0;
     return Math.min(Math.max(n, 250), 2147483647);
   }),
@@ -216,6 +235,30 @@ export const configSchema = z.object({
       return z.NEVER;
     }),
 
+  // MCP_EXPERIMENTAL (ADR 0003, ADR 0004): comma list of experimental upstream features this
+  // process enables; empty (the default) enables none. A tool of a feature that is not named is
+  // neither published nor callable. Names are validated against the EXPERIMENTAL table by
+  // resolvePublishedToolNames (src/lib/toolsets.ts), where an unknown name aborts startup.
+  MCP_EXPERIMENTAL: z.string().default(''),
+
+  // MCP_TOOL_SURFACE (#671) picks WHICH list of tools this process publishes: the compact
+  // registry ('compact', the default since #680), the 85 legacy tools ('legacy', the opt-out),
+  // or both ('all', for the test stacks). Trimmed and case-insensitive; anything else refuses startup naming the
+  // value, like MCP_READ_ONLY. docs/explanation/compact-tool-surface.md has the design.
+  MCP_TOOL_SURFACE: z
+    .string()
+    .optional()
+    .transform((raw, ctx): 'legacy' | 'compact' | 'all' => {
+      const v = (raw ?? '').trim().toLowerCase();
+      if (v === '') return 'compact';
+      if (v === 'legacy' || v === 'compact' || v === 'all') return v;
+      ctx.addIssue({
+        code: 'custom',
+        message: `MCP_TOOL_SURFACE must be "legacy", "compact" or "all" (case-insensitive; unset or empty means compact), got ${JSON.stringify(raw)}.`,
+      });
+      return z.NEVER;
+    }),
+
   // --- OIDC bearer auth (CF-5) ---
   // Set AUTH_PROVIDER=oidc to enable JWT validation (src/auth/bearer.ts).
   // When 'none' (default), the legacy MCP_SSE_AUTHORIZATION static Bearer token is used.
@@ -296,6 +339,9 @@ export const configSchema = z.object({
   // functions when that server runs in multi-user (OpenID) mode. Defaulting to
   // 'static' means no existing deployment changes posture on upgrade.
   AUTH_BUDGET_ACL_SOURCE: z.enum(['static', 'actual']).default('static'),
+  // #688: also offer each OIDC user the files Actual shares with them on ACTUAL_SERVER_URL, beside
+  // the configured budgets. Opt-in; refused below unless AUTH_PROVIDER=oidc and the source is 'actual'.
+  AUTH_BUDGET_DISCOVERY: z.enum(['true', 'false']).optional().transform(value => value === 'true'),
   // #338/#343: which token claim identifies the principal when
   // AUTH_BUDGET_ACL_SOURCE=actual. Default 'auto' walks Actual's OWN precedence
   // (preferred_username, login, email, id, sub) and matches the result against
@@ -364,6 +410,16 @@ export const configSchema = z.object({
       }
     }),
 })
+  .superRefine((cfg, ctx) => {
+    if (cfg.AUTH_BUDGET_DISCOVERY) return;
+    const required = z.string().min(1).safeParse(cfg.ACTUAL_BUDGET_SYNC_ID);
+    if (!required.success) ctx.addIssue({ code: 'custom', path: ['ACTUAL_BUDGET_SYNC_ID'], message: required.error.issues[0].message });
+  })
+  // #688: discovery reads Actual's per-file access list, which only the OIDC + 'actual' pair resolves.
+  .refine(
+    cfg => !cfg.AUTH_BUDGET_DISCOVERY || (cfg.AUTH_PROVIDER === 'oidc' && cfg.AUTH_BUDGET_ACL_SOURCE === 'actual'),
+    { path: ['AUTH_BUDGET_DISCOVERY'], message: 'Budget discovery requires AUTH_PROVIDER=oidc and AUTH_BUDGET_ACL_SOURCE=actual' },
+  )
   // #343 UPGRADE GUARD. v0.11.0 and v0.11.1 shipped AUTH_BUDGET_ACL_CLAIM=sub as
   // the default AND the README told operators to keep it. That combination cannot
   // match anything: Actual stores no `sub`, so every principal resolves to zero

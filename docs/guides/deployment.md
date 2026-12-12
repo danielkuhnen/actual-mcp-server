@@ -83,6 +83,8 @@ fi
 grep '^MCP_SSE_AUTHORIZATION=' .env
 ```
 
+For HTTP OIDC with Actual-derived ACLs and discovery enabled, Compose accepts an empty or omitted `ACTUAL_BUDGET_SYNC_ID`. Other modes require a default. Without a default, `--test-actual-connection` verifies the service login without downloading a file. The unauthenticated `/health` returns HTTP 200 with `status: "ok"` and `initialized: true` after a successful login. A failed login returns HTTP 503 with `status: "not-initialized"`, `initialized: false`, and a fixed reason such as `invalid-password`. Results are cached for 60 seconds. The probe never loads, downloads or closes a budget.
+
 Then fill in `ACTUAL_PASSWORD`, `ACTUAL_BUDGET_SYNC_ID` and `ACTUAL_SERVER_URL` in `.env`. The URL is read inside the container, where `localhost` is the container itself. Use the LAN address or domain of your Actual server (`http://192.168.1.50:5006`, `https://actual.yourdomain.com`), `http://host.docker.internal:5006` for Actual on the Docker host (the `--add-host` line below makes that name resolve on Linux), or `http://actual:5006` when both containers share a user-defined Docker network. Then start it:
 
 <!-- runnable: quick-start-docker-run -->
@@ -191,7 +193,10 @@ start on a non-loopback bind, unless `MCP_ALLOW_UNAUTHENTICATED=true` is set del
 every tool, writes included, is served to anyone who can reach the port). A reverse proxy that
 does not authenticate does not replace the token. `/health`, `/metrics`, `/mcp-info` and
 `/mcp-info/http` are unauthenticated by design; with `AUTH_PROVIDER=oidc` the `/.well-known/`
-OAuth metadata documents are public too.
+OAuth metadata documents are public too. The `advertisedUrl` in `/mcp-info` follows the `Host`
+of the request (scheme and path stay the configured ones), so it is an address the caller can
+reach; a `Host` that is not a plain host name or IP with an optional port leaves the field out.
+Setting `MCP_BRIDGE_PUBLIC_HOST` pins it to that host instead.
 
 ---
 
@@ -236,6 +241,7 @@ docker compose down
 **Default ports:**
 - MCP server (HTTP): `3600`. Both the `dev` and `production` compose profiles set `MCP_BRIDGE_PORT=3600`. `production` publishes `3600:3600`; `dev` runs without authentication and publishes `127.0.0.1:3600:3600` only. To reach a dev server from another machine, override `ports` in a `docker-compose.override.yml` (and set a token first).
 - A standalone `docker run` of the image listens on whatever `MCP_BRIDGE_PORT` you set (the application default is `3600`). The image's `EXPOSE` and `HEALTHCHECK` also use `3600`, so a direct `docker run` is consistent out of the box: map `-p 3600:3600` and the healthcheck and your published port agree.
+- A container with no `MCP_TOOL_SURFACE` serves the compact surface (15 tools over the 85 operations) since #680. Add `-e MCP_TOOL_SURFACE=legacy` to keep publishing the `actual_*` tools; see [upgrading](upgrading.md).
 
 > **Upgrading from an earlier version?** The Compose profiles previously published the MCP server on host port `3000`; they now use `3600` to match the published image and all guides. If you reach the server on `3000` today, update your host mapping, reverse proxy, or client URL to `3600`. Your budget data is unaffected: the named volume and the host data directory are unchanged, only the in-container mount path moved from `/data` to `/app/data` together with `MCP_BRIDGE_DATA_DIR`, so the same files are still read.
 

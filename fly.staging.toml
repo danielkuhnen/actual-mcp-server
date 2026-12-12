@@ -1,0 +1,81 @@
+# Fly.io config for the Fiwell v2 staging MCP server.
+# Builds this fork's Dockerfile and serves the MCP over HTTPS at
+# https://fiwell-v2-mcp-staging.fly.dev/http, read-only, against the
+# Fiwell v2 staging sync-server (fiwell-v2-staging).
+#
+# Each person signs in with OAuth through Fiwell's Auth0 tenant, the same login
+# they use in Fiwell itself. The server validates Auth0 JWT access tokens issued
+# for the Auth0 API whose identifier is OIDC_RESOURCE, asks Auth0's UserInfo
+# endpoint who the caller is (their email), and serves only the budgets the
+# Fiwell sync-server shares with that user (AUTH_BUDGET_ACL_SOURCE=actual).
+# Adding a person needs no change here: they need a Fiwell user and a budget.
+#
+# The MCP itself logs in to the sync-server with the server password, which
+# keeps working when the sync-server's own login is switched to OpenID. The
+# sync-server must be in OpenID mode: in password mode no user has a name, so
+# every caller is refused.
+#
+# Secrets (set with `fly secrets set -a fiwell-v2-mcp-staging ...`):
+#   ACTUAL_PASSWORD        sync-server password
+#   OIDC_ISSUER            Auth0 issuer with its trailing slash, https://auth.fiwell.com.br/
+#                          (the custom domain, not the tenant's .us.auth0.com address)
+#   ACTUAL_BUDGET_PASSWORD never: an encrypted budget would be readable by everyone
+#                          it is shared with, so encrypted budgets stay locked
+#
+# Deploy: fly deploy -c fly.staging.toml
+
+app = 'fiwell-v2-mcp-staging'
+# Frankfurt: Fly no longer takes new machines or volumes in Paris (cdg).
+# The staging sync-server it talks to still runs in cdg.
+primary_region = 'fra'
+
+[build]
+  dockerfile = 'Dockerfile'
+
+  [build.args]
+    VERSION = '0.42.1-fiwell'
+
+[deploy]
+  strategy = 'immediate'
+
+[env]
+  ACTUAL_SERVER_URL = 'https://fiwell-v2-staging.fly.dev'
+  # Hides and refuses every write tool. Change only after deciding to allow writes.
+  MCP_READ_ONLY = 'true'
+  AUTH_PROVIDER = 'oidc'
+  OIDC_RESOURCE = 'https://fiwell-v2-mcp-staging.fly.dev/http'
+  # Budgets come from the Fiwell sync-server's own sharing, per signed-in user.
+  AUTH_BUDGET_ACL_SOURCE = 'actual'
+  AUTH_BUDGET_DISCOVERY = 'true'
+  # Auth0 access tokens carry no email; Fiwell names its OpenID users by email.
+  AUTH_BUDGET_ACL_IDENTITY_SOURCE = 'userinfo'
+  # Advertised so claude.ai asks for them; UserInfo needs openid, the email needs email.
+  OIDC_SCOPES_SUPPORTED = 'openid,email'
+  MCP_BRIDGE_PORT = '3600'
+  MCP_BRIDGE_PUBLIC_HOST = 'fiwell-v2-mcp-staging.fly.dev'
+  MCP_BRIDGE_PUBLIC_SCHEME = 'https'
+  MCP_BRIDGE_LOG_LEVEL = 'info'
+
+# Local copies of the budgets that @actual-app/api works on, one at a time.
+# One machine only: two processes must never share a data dir.
+[[mounts]]
+  source = 'fiwell_v2_mcp_staging_data'
+  destination = '/app/data'
+
+[http_service]
+  internal_port = 3600
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '30s'
+    method = 'GET'
+    path = '/health'
+
+[[vm]]
+  size = 'shared-cpu-1x'
+  memory = '1gb'

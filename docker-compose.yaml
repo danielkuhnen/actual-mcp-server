@@ -51,7 +51,7 @@ services:
       # Note: actual-mcp does NOT need to run on the same machine as Actual Budget.
       - ACTUAL_SERVER_URL=${ACTUAL_SERVER_URL:-http://actual-main:5006}
       - ACTUAL_PASSWORD=${ACTUAL_PASSWORD:?ACTUAL_PASSWORD is required}
-      - ACTUAL_BUDGET_SYNC_ID=${ACTUAL_BUDGET_SYNC_ID:?ACTUAL_BUDGET_SYNC_ID is required}
+      - ACTUAL_BUDGET_SYNC_ID=${ACTUAL_BUDGET_SYNC_ID:-}
       # Optional: encryption password for E2E-encrypted default budget.
       # #161: if you set this AND the upstream above is http://, the server
       # refuses to start (cleartext password). Use an https:// upstream, or add
@@ -102,9 +102,11 @@ services:
 
       # Authentication: static Bearer token or OIDC (see README)
       # - MCP_SSE_AUTHORIZATION=${MCP_SSE_AUTHORIZATION}
-      # - AUTH_PROVIDER=none          # set to 'oidc' for JWKS JWT validation
-      # - OIDC_ISSUER=${OIDC_ISSUER}  # required when AUTH_PROVIDER=oidc
-      # - OIDC_RESOURCE=${OIDC_RESOURCE}
+      - AUTH_PROVIDER=${AUTH_PROVIDER:-none}
+      - AUTH_BUDGET_ACL_SOURCE=${AUTH_BUDGET_ACL_SOURCE:-static}
+      - AUTH_BUDGET_DISCOVERY=${AUTH_BUDGET_DISCOVERY:-false}
+      - OIDC_ISSUER
+      - OIDC_RESOURCE
       # - OIDC_ACCEPTED_AUDIENCES=${OIDC_ACCEPTED_AUDIENCES}  # extra 'aud' values (#245)
       # - OIDC_JWKS_TRUSTED_HOSTS=${OIDC_JWKS_TRUSTED_HOSTS}  # cross-host JWKS, e.g. Google (#254)
       # - OIDC_SCOPES=${OIDC_SCOPES}
@@ -159,7 +161,7 @@ services:
       # If on the same Docker network, use the container service name: http://actual:5006
       - ACTUAL_SERVER_URL=${ACTUAL_SERVER_URL:?ACTUAL_SERVER_URL is required}
       - ACTUAL_PASSWORD=${ACTUAL_PASSWORD:?ACTUAL_PASSWORD is required}
-      - ACTUAL_BUDGET_SYNC_ID=${ACTUAL_BUDGET_SYNC_ID:?ACTUAL_BUDGET_SYNC_ID is required}
+      - ACTUAL_BUDGET_SYNC_ID=${ACTUAL_BUDGET_SYNC_ID:-}
       # Optional: encryption password for E2E-encrypted default budget.
       # #161: if you set this AND the upstream above is http://, the server
       # refuses to start (cleartext password). Use an https:// upstream, or add

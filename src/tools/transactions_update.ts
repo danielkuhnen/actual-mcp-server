@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ToolDefinition } from '../../types/tool.d.js';
 import adapter from '../lib/actual-adapter.js';
-import { CommonSchemas } from '../lib/schemas/common.js';
+import { CommonSchemas, TX_UPDATE_NEEDS_A_FIELD, hasFieldToChange } from '../lib/schemas/common.js';
 
 const InputSchema = z.object({
   // #380: REQUIRED, and typed. It was `.optional()` with the describe "optional for smoke
@@ -14,16 +14,15 @@ const InputSchema = z.object({
   // was not even load bearing when it was removed.
   id: CommonSchemas.transactionId.describe('Transaction ID to update'),
   fields: z.object({
-    account: z.string().nullable().optional().describe('Account ID'),
-    date: z.string().nullable().optional().describe('Transaction date (YYYY-MM-DD)'),
-    amount: z.number().nullable().optional().describe('Amount in cents (e.g., 1000 = $10.00)'),
-    payee: z.string().nullable().optional().describe('Payee ID or name'),
-    payee_name: z.string().nullable().optional().describe('Payee name (alternative to payee ID)'),
+    account: z.string().optional().describe('Account ID'),
+    date: CommonSchemas.date.optional().describe('Transaction date (YYYY-MM-DD)'),
+    amount: z.number().optional().describe('Amount in cents (e.g., 1000 = $10.00)'),
+    payee: z.string().nullable().optional().describe('Payee ID; null clears'),
+    payee_name: z.string().nullable().optional().describe('Payee name; found or created'),
     imported_payee: z.string().nullable().optional().describe('Original imported payee name'),
     category: z.string().nullable().optional().describe('Category ID'),
     notes: z.string().nullable().optional().describe('Transaction notes'),
     imported_id: z.string().nullable().optional().describe('Original imported transaction ID'),
-    transfer_id: z.string().nullable().optional().describe('Transfer transaction ID if this is a transfer'),
     cleared: z.boolean().nullable().optional().describe('Whether transaction is cleared'),
     reconciled: z.boolean().nullable().optional().describe('Whether transaction is reconciled'),
     // #305: edit the children of an existing split. #489: or split a PLAIN transaction in
@@ -34,7 +33,17 @@ const InputSchema = z.object({
     subtransactions: CommonSchemas.subtransactions
       .optional()
       .describe('Split children. On a plain transaction this splits it in place (same id, import fields kept); on a split it replaces the children. Amounts must sum to the parent amount.'),
-  }).describe('Fields to update'),
+  })
+    // #746: strict, so an unknown key is refused instead of stripped. transfer_id was a field here:
+    // `transfer_id: null` on a transfer side wrote a second mirror row upstream (duplicated money).
+    // A transfer link is upstream-managed and has no safe edit, so the key is gone; stripping it
+    // silently would have turned that call into `fields: {}` and a success lie.
+    .strict()
+    // #815: an update that changes nothing is refused instead of reported as a success.
+    .refine((v) => hasFieldToChange(v, ''), { message: TX_UPDATE_NEEDS_A_FIELD })
+    .describe('Fields to update'),
+  // #874: opt-in to upstream's behaviour (a new counterpart row) when the other account may already hold it.
+  create_counterpart: z.boolean().optional().describe('true: add the transfer row anyway'),
 });
 
 
@@ -44,11 +53,14 @@ const tool: ToolDefinition = {
     'Update an existing transaction in Actual Budget. Provide the transaction ID and the fields you want to update. ' +
     'To split an existing transaction across categories in one call, pass fields.subtransactions (amounts summing to the transaction amount): ' +
     'it is split in place, keeping its id and import fields, and the result lists the new child ids. ' +
-    'The parent\'s own category is cleared; a child that names no category inherits it.',
+    'The parent\'s own category is cleared; a child that names no category inherits it. ' +
+    'An unknown payee or category id is refused and nothing is changed. ' +
+    'On a split, changing the parent amount or a child amount alone is refused unless the children still sum to the parent; send subtransactions instead. ' +
+    'A transfer payee is refused when its account already has an unlinked row of the opposite amount within 7 days, since a second row would be added there; create_counterpart: true adds it anyway.',
   inputSchema: InputSchema,
   call: async (args: unknown, _meta?: unknown) => {
     const input = InputSchema.parse(args || {});
-    const split = (await adapter.updateTransaction(input.id, input.fields))?.split;
+    const split = (await adapter.updateTransaction(input.id, input.fields, { createCounterpart: input.create_counterpart }))?.split;
     // #489: name the children only when a split was CREATED, so the common edit keeps its shape.
     return split ? { success: true, split } : { success: true };
   },

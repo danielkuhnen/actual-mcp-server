@@ -17,14 +17,17 @@
 #
 # Secrets (set with `fly secrets set -a fiwell-v2-mcp-staging ...`):
 #   ACTUAL_PASSWORD        sync-server password
-#   OIDC_ISSUER            Auth0 issuer with its trailing slash, https://<tenant>.auth0.com/
+#   OIDC_ISSUER            Auth0 issuer with its trailing slash, https://auth.fiwell.com.br/
+#                          (the custom domain, not the tenant's .us.auth0.com address)
 #   ACTUAL_BUDGET_PASSWORD never: an encrypted budget would be readable by everyone
 #                          it is shared with, so encrypted budgets stay locked
 #
 # Deploy: fly deploy -c fly.staging.toml
 
 app = 'fiwell-v2-mcp-staging'
-primary_region = 'cdg'
+# Frankfurt: Fly no longer takes new machines or volumes in Paris (cdg).
+# The staging sync-server it talks to still runs in cdg.
+primary_region = 'fra'
 
 [build]
   dockerfile = 'Dockerfile'

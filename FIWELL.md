@@ -23,7 +23,7 @@ Fiwell-specific should go upstream as a pull request instead.
 | File | Purpose |
 |------|---------|
 | `FIWELL.md` | This page |
-| `fly.staging.toml` | Fly.io app `fiwell-v2-mcp-staging` (region cdg), read-only, pointing at `https://fiwell-v2-staging.fly.dev`, sign-in through Auth0 |
+| `fly.staging.toml` | Fly.io app `fiwell-v2-mcp-staging` (region fra; Fly no longer takes new machines in cdg), read-only, pointing at `https://fiwell-v2-staging.fly.dev`, sign-in through Auth0 |
 | `.github/workflows/fiwell-staging-deploy.yml` | Deploys to Fly on every push to `fiwell` |
 
 ## Sign-in through Auth0

@@ -28,18 +28,26 @@ Fiwell-specific should go upstream as a pull request instead.
 
 ## Sign-in through Auth0
 
-Clients such as claude.ai sign in with OAuth (`AUTH_PROVIDER=oidc`) against Fiwell's Auth0
-tenant. Auth0 needs:
+Clients such as claude.ai and ChatGPT sign in with OAuth (`AUTH_PROVIDER=oidc`) against
+Fiwell's Auth0 tenant, through its custom domain `https://auth.fiwell.com.br/` (the
+`OIDC_ISSUER` secret; tokens carry the domain the person signed in through, so don't mix it
+with the tenant's `.us.auth0.com` address). Auth0 needs:
 
 - An API whose identifier is exactly `https://fiwell-v2-mcp-staging.fly.dev/http`
-  (`OIDC_RESOURCE`), so access tokens are JWTs with that audience.
+  (`OIDC_RESOURCE`), so access tokens are JWTs with that audience. Its user-delegated
+  access is per-app: only the AI client applications below are authorized. A new client
+  needs its own application and that authorization, or its tokens are refused. Delete the
+  machine-to-machine test application Auth0 creates with a new API; the server never uses
+  client credentials.
 - The tenant's Resource Parameter Compatibility Profile turned on, so the `resource`
   parameter MCP clients send is treated as the audience.
-- An application for Claude (Regular Web Application) with the callback
-  `https://claude.ai/api/mcp/auth_callback`. Its client ID and secret go into the claude.ai
-  connector's advanced settings, not into Fly.
-
-- The Claude application's grant to request `openid` and `email`, so the server can read the
+- One Regular Web Application per AI client, each with that client's callback:
+  `https://claude.ai/api/mcp/auth_callback` for Claude (Client Secret Post) and
+  `https://chatgpt.com/connector_platform_oauth_redirect` for ChatGPT (Client Secret Basic).
+  Which method each client uses is not documented: if the token exchange fails, Auth0's logs
+  say why and the method is one setting. Each client ID and secret goes into that client's
+  connector settings, not into Fly.
+- Each application's grant to request `openid` and `email`, so the server can read the
   caller's email from Auth0's UserInfo endpoint.
 
 ## Who sees which budget
@@ -53,9 +61,9 @@ So adding someone (for example a course student) needs no change here:
 
 1. Add them to Fiwell's user directory, and let them sign in to Fiwell with Auth0 and create
    their budget.
-2. Give them the connector URL `https://fiwell-v2-mcp-staging.fly.dev/http` (and the Claude
-   application's client ID and secret, unless Auth0 dynamic client registration is on).
-3. They add it in claude.ai and sign in with the same Auth0 login.
+2. Give them the connector URL `https://fiwell-v2-mcp-staging.fly.dev/http` and the client
+   ID and secret of the application for the AI client they use (Claude or ChatGPT).
+3. They add it in that client and sign in with the same Auth0 login.
 
 Limits to keep in mind:
 

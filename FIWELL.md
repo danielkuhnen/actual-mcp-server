@@ -10,7 +10,7 @@ Fiwell v2 is itself a fork of Actual Budget ([danielkuhnen/actual](https://githu
 - `fiwell` is what we deploy. It is pinned to a reviewed upstream release tag plus the
   Fiwell-only files below. Changes reach it through pull requests.
 
-`fiwell` is currently pinned to upstream **v0.36.1**. Since v0.29 the server publishes the
+`fiwell` is currently pinned to upstream **v0.42.1** (`@actual-app/api` 26.12.0). Since v0.29 the server publishes the
 compact tool surface by default (15 tools over the same 85 operations), which suits
 claude.ai better than the 85 legacy `actual_*` tools.
 
@@ -39,18 +39,41 @@ tenant. Auth0 needs:
   `https://claude.ai/api/mcp/auth_callback`. Its client ID and secret go into the claude.ai
   connector's advanced settings, not into Fly.
 
-`AUTH_BUDGET_ACL` must list the Auth0 user ids allowed in. Everyone else who can sign in to
-the tenant gets no budget. Leaving it unset or `{}` would let every Auth0 user read every
-budget, because the server reaches Actual with the sync-server password.
+- The Claude application's grant to request `openid` and `email`, so the server can read the
+  caller's email from Auth0's UserInfo endpoint.
 
-## Later: a budget API key instead of the sync-server password
+## Who sees which budget
 
-The MCP logs in to the sync-server with its password, which opens every budget on that
-server. Upstream Actual (after 26.11.0) adds budget-scoped API keys, created and revoked
-under **Settings → General → Security → API keys** and passed to `@actual-app/api` as
-`sessionToken`. Once the Fiwell sync-server includes them, the MCP can use a key that only
-opens the staging budget. This server does not read a session token yet, so that needs a
-small change to how it calls `api.init`, best sent upstream.
+The server does not keep a list of people. With `AUTH_BUDGET_ACL_SOURCE=actual` and
+`AUTH_BUDGET_DISCOVERY=true` it asks the Fiwell sync-server which budgets are shared with the
+signed-in user, matching the user's Auth0 email to the user name Fiwell stored at that user's
+first OpenID login. A person with one budget lands on it; a person with several chooses one.
+
+So adding someone (for example a course student) needs no change here:
+
+1. Add them to Fiwell's user directory, and let them sign in to Fiwell with Auth0 and create
+   their budget.
+2. Give them the connector URL `https://fiwell-v2-mcp-staging.fly.dev/http` (and the Claude
+   application's client ID and secret, unless Auth0 dynamic client registration is on).
+3. They add it in claude.ai and sign in with the same Auth0 login.
+
+Limits to keep in mind:
+
+- The server still reaches Fiwell with the sync-server password, which opens every budget.
+  It only hands each person their own, but that password is the one secret to protect.
+- It keeps one budget open at a time. People using it at the same moment take turns, and
+  each switch reloads the other budget. Fine for a pilot; slow for a whole class at once.
+- The sync-server must be in OpenID mode. In password mode no user has a name, so every
+  caller is refused. The startup log line `dynamic ACL preflight` lists the user names it
+  can match.
+
+## Later: each person's own budget API key
+
+Actual 26.12 adds budget-scoped API keys (**Settings → General → Security → API keys**),
+passed to `@actual-app/api` as `sessionToken`. No MCP server, this one included, accepts a
+key per signed-in user yet. Doing so would remove the shared sync-server password: each
+person would paste their own key once at sign-in, and could revoke it in Fiwell. That needs
+code (a key form in the OAuth flow, keys stored encrypted per user), best proposed upstream.
 
 ## Updating to a new upstream release
 

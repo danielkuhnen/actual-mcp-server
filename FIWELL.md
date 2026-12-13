@@ -43,12 +43,15 @@ with the tenant's `.us.auth0.com` address). Auth0 needs:
 - A post-login Action that puts the user's email in tokens for that API. The server reads
   it from the token (`AUTH_BUDGET_ACL_IDENTITY_SOURCE=token`,
   `AUTH_BUDGET_ACL_CLAIM=fiwell_email`), because claude.ai asks only for `offline_access`,
-  and Auth0's UserInfo endpoint refuses a token without `openid`:
+  and Auth0's UserInfo endpoint refuses a token without `openid`. The claim is set only
+  for a verified email: sign-up is open, so an unverified address could name someone
+  else's budget. A student whose email is not verified is refused until they verify it
+  (or it is marked verified in Auth0 > User Management > Users):
 
   ```js
   exports.onExecutePostLogin = async (event, api) => {
     const mcpApis = ['https://fiwell-v2-mcp-staging.fly.dev/http'];
-    if (mcpApis.includes(event.resource_server?.identifier) && event.user.email) {
+    if (mcpApis.includes(event.resource_server?.identifier) && event.user.email && event.user.email_verified) {
       api.accessToken.setCustomClaim('fiwell_email', event.user.email);
     }
   };

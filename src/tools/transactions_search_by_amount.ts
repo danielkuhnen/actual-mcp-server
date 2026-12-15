@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import type { ToolDefinition } from '../../types/tool.d.js';
 import adapter from '../lib/actual-adapter.js';
-import { matchTotals, withoutRawSyncedData } from '../lib/search-rows.js';
 import { CommonSchemas } from '../lib/schemas/common.js';
 import { isPreflightRefusal } from '../lib/errors.js';
+import { matchTotals } from '../lib/search-rows.js';
+import { withoutRawSyncedData } from '../lib/fiwell-search-rows.js';
 import { expandSplitsForSearch } from '../lib/split-search.js';
 import { idSetByName } from '../lib/actual-adapter/filter-ids.js';
 
@@ -20,7 +21,7 @@ const InputSchema = z.object({
 
 const tool: ToolDefinition = {
   name: 'actual_transactions_search_by_amount',
-  description: 'Search transactions by amount. Supports two modes: (1) Signed amount range using minAmount/maxAmount (expenses are negative, e.g., -5000 for -$50), or (2) Absolute value using absoluteAmount to find any transaction with that magnitude regardless of sign (e.g., absoluteAmount=5000 matches both +$50 income and -$50 expense). When user says "amount 50", use absoluteAmount=5000 to match both income and expenses. Returns up to limit rows (default 100) as { transactions, count, totalAmount, hasMore, matchCount, matchTotalAmount }; count and totalAmount cover only the returned rows, hasMore is true when more matched, and matchCount and matchTotalAmount cover every match. With categoryName, a split is matched by its children; rows carry parent_id.',
+  description: 'Search transactions by amount. Supports two modes: (1) Signed amount range using minAmount/maxAmount (expenses are negative, e.g., -5000 for -$50), or (2) Absolute value using absoluteAmount to find any transaction with that magnitude regardless of sign (e.g., absoluteAmount=5000 matches both +$50 income and -$50 expense). When user says "amount 50", use absoluteAmount=5000 to match both income and expenses. Returns up to limit rows (default 100) as { transactions, count, totalAmount, hasMore, matchCount, matchTotalAmount }; count and totalAmount cover only the returned rows, hasMore is true when more matched, matchCount and matchTotalAmount cover every match. With categoryName, a split is matched by its children; rows carry parent_id.',
   inputSchema: InputSchema,
   call: async (args: unknown, _meta?: unknown) => {
     try {
@@ -126,11 +127,10 @@ const tool: ToolDefinition = {
         return amountB - amountA;
       });
       
+      const { matchCount, matchTotalAmount } = matchTotals(filtered);
       // #755: computed against the slice, so it agrees with the rows returned even for a negative limit.
       const limited = filtered.slice(0, input.limit || 100);
       const hasMore = filtered.length > limited.length;
-      // Every match, not only the returned slice, so a total never depends on the limit.
-      const { matchCount, matchTotalAmount } = matchTotals(filtered);
       
       // Enrich transactions with account names (listing already in hand, see above)
       const accountMap = new Map(accounts.map((acc: any) => [acc.id, acc.name]));

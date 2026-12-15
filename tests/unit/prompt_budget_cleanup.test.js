@@ -168,7 +168,7 @@ await check('a transfer counts as use for an account, a payee and a category ali
   const text = render({ date: '2026-11-13' });
   assert.ok(text.includes(S1), text.split('\n')[0]);
   assert.ok(text.includes(S5));
-  assert.ok(text.includes('Every group also has a transferCount, the number of transfers counted under it (for a category, a transfer to or from an off-budget account that carries the category); transactionCount does not include transfers, so a group with transactionCount 0 and a transferCount above 0 is in use. Anything missing from a result had no transaction and no transfer in the window.'));
+  assert.ok(text.includes('Every group also has a transferCount, the number of transfers counted under it; transactionCount does not include transfers, except the categorized on-budget side of a transfer to or from an off-budget account, which counts as a transaction of its category. A group with transactionCount 0 and a transferCount above 0 is in use. Anything missing from a result had no transaction and no transfer in the window.'));
   assert.ok(!text.includes('Account groups also have'), 'every group carries transferCount, not only account groups');
 });
 await check('step 1 names the real group fields, not a generic id and name (#780)', () => {
@@ -195,6 +195,44 @@ await check('the field names the text claims are keys of the real aggregate grou
     const k = keys(dim);
     for (const n of names) assert.ok(k.has(n), `${dim} group lacks ${n}`);
   }
+});
+
+// ---------------------------------------------------------------- #881
+// The grouped summary leaves off-budget accounts out unless account_ids names them, so the prompt
+// must name every account or an off-budget account (and a payee used only there) looks unused.
+await check('step 1 passes every account id so off-budget use still counts (#881)', () => {
+  const text = render({ date: '2026-11-13' });
+  const step1 = text.slice(text.indexOf('\n1. '), text.indexOf('\n2. '));
+  assert.ok(step1.includes('Call list_entities with type account; step 5 uses the same list.'));
+  assert.ok(step1.includes('account_ids set to every account id in that list, closed accounts included, because without account_ids off-budget accounts are left out of the summary.'));
+  // Review of #881: one call per group_by and per batch, and an empty list skips the summaries
+  // (account_ids refuses an empty array).
+  assert.ok(step1.includes('Make one call for each group_by: payee, category and account.'));
+  assert.ok(step1.includes('with more than 100 accounts make those three calls for each batch of at most 100 accounts, cover every account'));
+  assert.ok(step1.includes('If the list is empty, there is nothing to summarize: skip the summaries'));
+  assert.ok(!step1.includes('three times'), 'the old count-first wording is gone');
+  assert.ok(step1.indexOf('list_entities') < step1.indexOf('summarize_transactions'), 'accounts are listed before the summaries');
+  const step5 = text.slice(text.indexOf('\n5. '), text.indexOf('\n6. '));
+  assert.ok(step5.startsWith('\n5. Use the account list from step 1.'));
+});
+await check('naming every account keeps an off-budget account and its payee in the groups (#881)', () => {
+  const snapshot = {
+    transactions: [
+      { id: 'a', date: '2026-06-01', amount: -500, account: 'acc-1', payee: 'pay-1' },
+      { id: 'b', date: '2026-06-02', amount: -900, account: 'acc-inv', payee: 'pay-broker' },
+    ],
+    accounts: [{ id: 'acc-1', name: 'Checking' }, { id: 'acc-inv', name: 'Brokerage', offbudget: 1 }],
+    categories: [], categoryGroups: [],
+    payees: [{ id: 'pay-1', name: 'Shop' }, { id: 'pay-broker', name: 'Broker' }],
+  };
+  const base = { startDate: '2026-05-01', endDate: '2026-11-13', includeIncome: true, excludeTransfers: false };
+  const ids = (r, k) => r.groups.map((g) => g[k]).sort();
+  const without = aggregateTransactions(snapshot, { ...base, groupBy: ['payee'] });
+  assert.deepStrictEqual(ids(without, 'payeeId'), ['pay-1'], 'without account_ids the off-budget payee is missing');
+  const named = aggregateTransactions(snapshot, { ...base, groupBy: ['payee'], accountIds: ['acc-1', 'acc-inv'] });
+  assert.deepStrictEqual(ids(named, 'payeeId'), ['pay-1', 'pay-broker']);
+  const accounts = aggregateTransactions(snapshot, { ...base, groupBy: ['account'], accountIds: ['acc-1', 'acc-inv'] });
+  assert.deepStrictEqual(ids(accounts, 'accountId'), ['acc-1', 'acc-inv']);
 });
 
 // #781: a month the budget does not cover. list_budget_months with such a month throws, so the

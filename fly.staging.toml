@@ -34,7 +34,7 @@ primary_region = 'fra'
   dockerfile = 'Dockerfile'
 
   [build.args]
-    VERSION = '0.42.1-fiwell'
+    VERSION = '0.43.1-fiwell'
 
 [deploy]
   strategy = 'immediate'

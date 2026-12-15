@@ -33,7 +33,7 @@
 |------|---------|---------|
 | **Node.js Built-in** | Native | Unit test runner |
 | **TypeScript** | ^6.0.3 | Type checking (compile-time testing) |
-| **Playwright** | ^1.65.1 | End-to-end testing |
+| **Playwright** | ^1.66.0 | End-to-end testing |
 | **Custom Adapter Tests** | N/A | Smoke tests for Actual API |
 | **npm audit** | Native | Security vulnerability scanning |
 
@@ -345,8 +345,8 @@ This paragraph is load bearing: `tests/unit/dual_transport_gate.test.js` anchors
 | `compact_list_entities.test.js` | #672: `list_entities`: every type default and every route (query, name, sort, payee_id, schedule_id, scope) with exact legacy name and arguments; mutual exclusion, required-with and not-valid-for-type refusals; the 4b rewrite keeps a `NotFoundRefusal` a `NotFoundRefusal` |
 | `tdqs_capture_env.test.js` | #679: the TDQS harness `captureEnv`: `compact` and `legacy` always set the surface, `MCP_TOOLSETS=all`, empty `MCP_TOOLS` and `MCP_READ_ONLY=false` so a repo `.env` cannot leak into a capture; an unknown, `all` or missing surface throws naming `legacy` and `compact`; importing the module runs no CLI command; `capture --surface bogus` exits 2 with usage and writes no file |
 | `compact_search_transactions.test.js` | #673: `search_transactions`: one positive per `by` row with exact legacy name and renamed arguments (no defaults sent); not-valid-for-row, bad date, month, amount, limit, offset and null refusals call nothing; flat schema, description, read-only annotation and the 4b rewrite; #756: `category` and `payee` refuse a missing or null name, and the off-budget refusal names `search_transactions with by account` |
+| `search_match_totals.test.js` | #887: the four legacy search tools return `matchCount` and `matchTotalAmount` over every match before the slice, on success, not-found, empty, non-array and by_amount caught-error results; null amounts, split children and off-budget rows; an account that cannot be read fails the by_payee and by_category search instead of shortening the totals (the only cover for that path: no tool input makes a single account read fail, so the Docker E2E stack cannot force it) |
 | `search_has_more.test.js` | #755: the four legacy search tools return `hasMore` computed before the slice: truncated, exact fit and fewer-than-limit per tool, `count` and `totalAmount` still covering the returned rows, and the unknown-name and empty results carrying `hasMore: false` |
-| `search_match_totals.test.js` | the four legacy search tools also return `matchCount` and `matchTotalAmount` over every match, so a total does not depend on `limit`: truncated, untruncated, unknown-name and empty results per tool, and rows without the bank's `raw_synced_data` |
 | `search_split_children.test.js` | #750: the five legacy search tools match a split's children (not its parent) when a category, a payee with a category, or notes is searched: the child with `parent_id`, the right `totalAmount`, the parent's notes still matching, a non-matching category returning nothing, an unknown category keeping its error result, and the unrelated searches unchanged; plus the `expandSplitsForSearch` and `childNotesMatch` helpers |
 | `search_offbudget_explicit_account.test.js` | #756: the legacy `actual_transactions_filter`, `_search_by_category` and `_search_by_month` refuse an explicit off-budget `accountId` with a typed `OutOfRangeRefusal` naming the id and `actual_transactions_get` before any fetch; an on-budget or absent id, an unknown id (filter keeps `{ result: [] }`, category and month keep the not-found refusal), and the payee, amount and get tools are unchanged; the helper alone |
 | `search_duplicate_names.test.js` | #802: the name-keyed legacy searches (category, month, payee, amount) match EVERY category or payee carrying the name (two same-named categories, two payees, a regular and a transfer payee), trimmed and case-insensitive; an unknown or blank name keeps the exact not-found result; a null-named row is never matched; a single match and an unfiltered search are unchanged |
@@ -355,6 +355,7 @@ This paragraph is load bearing: `tests/unit/dual_transport_gate.test.js` anchors
 | `compact_published_actions.test.js` | #770: under `MCP_TOOLSETS=chat` each compact tool publishes only the actions it can reach (selector enum, description clauses, Returns shapes, sibling names); a hidden action is still refused naming `MCP_TOOLSETS` with the enabled actions listed; `MCP_READ_ONLY` and the default surface keep the full text |
 | `summary_default_dates.test.js` | #683: `actual_transactions_summary_by_category` and `_by_payee` default to the LOCAL first day of the month and local today (they used the UTC day, one day early east of UTC); given dates pass through unchanged |
 | `summary_by_payee_filter_and_order.test.js` | #685, #686: `actual_transactions_summary_by_payee` passes its account filter to the query, sorts largest spending first and applies `limit` after the sort (the query is not capped) |
+| `summary_offbudget_exclusion.test.js` | #882: `actual_transactions_summary_by_category` and `_by_payee` leave off-budget accounts out unless `accountId` names one, and report them in `excludedOffBudget` |
 | `compact_list_budget_months.test.js` | #674: `list_budget_months`: no month lists months, a month routes to the one-month tool; malformed month, null, number and unknown property refused; published schema, description, read-only annotation and the 4b rewrite |
 | `compact_run_query.test.js` | #674: `run_query`: the query passes through unchanged; stacked-statement, GraphQL and validator refusals name `run_query` never `actual_query_run`, never reach the adapter, and keep query text out of the logs |
 | `compact_manage_accounts.test.js` | #676: `manage_accounts`: each of the seven actions and both entity routes maps to the exact legacy name and arguments (entity never forwarded); per-entity required fields, `close` entity rule, empty update, transfer account equal to id, month id on set_note refused; read-only hides it; annotations are destructive and open-world |
@@ -471,7 +472,7 @@ npm run test:adapter
 
 **Location**: `tests/e2e/` (Playwright)
 
-**Framework**: Playwright ^1.65.1
+**Framework**: Playwright ^1.66.0
 
 **Scenarios**:
 - MCP client connects to server
@@ -1133,7 +1134,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
 | `tdqs_capture_env.test.js` | TDQS harness capture env and `--surface` refusal (#679) | 7 |
 | `compact_search_transactions.test.js` | Compact `search_transactions`: seven rows, refusals, schema shape, 4b rewrite (#673), required names (#756), hasMore (#755) | 54 |
 | `search_has_more.test.js` | `hasMore` on the four legacy search tools (#755) | 32 |
-| `search_match_totals.test.js` | `matchCount` and `matchTotalAmount` over every match, and rows without `raw_synced_data`, on the four legacy search tools | 36 |
+| `search_match_totals.test.js` | `matchCount` and `matchTotalAmount` on the four legacy search tools (#887) | 41 |
 | `search_split_children.test.js` | Split children in the legacy search tools (#750) | 36 |
 | `search_offbudget_explicit_account.test.js` | Explicit off-budget account refused on three legacy searches (#756) | 34 |
 | `search_duplicate_names.test.js` | A category or payee name shared by several entities in the legacy searches (#802) | 19 |
@@ -1142,6 +1143,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
 | `compact_published_actions.test.js` | Narrowed compact tools under the chat preset: enum, text, refusals, read-only, full-surface identity (#770) | 14 |
 | `summary_default_dates.test.js` | Default date range of the two summary tools is the local month to date, pinned to UTC+14 (#683) | 8 |
 | `summary_by_payee_filter_and_order.test.js` | The by_payee summary applies its account filter and keeps the largest spenders, largest first with a stable tie-break, and refuses a limit below 1 (#685, #686) | 10 |
+| `summary_offbudget_exclusion.test.js` | The by_category and by_payee summaries leave off-budget accounts out, report them in `excludedOffBudget`, and count a named one (#882) | 16 |
 | `compact_list_budget_months.test.js` | Compact `list_budget_months`: month route, refusals, schema shape, 4b rewrite (#674) | 14 |
 | `compact_run_query.test.js` | Compact `run_query`: pass-through, validator refusals name `run_query`, no query text in logs (#674) | 17 |
 | `compact_manage_transactions.test.js` | Compact `manage_transactions`: seven actions, refusals, read-only, annotations (#675) | 42 |

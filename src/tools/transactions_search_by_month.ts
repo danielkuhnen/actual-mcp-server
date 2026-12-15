@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { ToolDefinition } from '../../types/tool.d.js';
 import adapter from '../lib/actual-adapter.js';
-import { matchTotals, withoutRawSyncedData } from '../lib/search-rows.js';
+import { matchTotals } from '../lib/search-rows.js';
+import { withoutRawSyncedData } from '../lib/fiwell-search-rows.js';
 import { expandSplitsForSearch } from '../lib/split-search.js';
 import { idSetByName } from '../lib/actual-adapter/filter-ids.js';
 import { refuseOffBudgetAccount } from '../lib/search-account-guard.js';
@@ -20,7 +21,7 @@ const tool: ToolDefinition = {
   name: 'actual_transactions_search_by_month',
   description:
     'Search the transactions of one calendar month (month as YYYY-MM, default the current month), optionally narrowed by accountId, categoryName, payeeName (case-insensitive exact names) and an amount range in integer cents. Read-only; off-budget accounts are excluded, and an off-budget accountId is refused. ' +
-    'Returns up to limit rows (default 100), newest first, as { transactions, count, totalAmount, hasMore, matchCount, matchTotalAmount, month }. count and totalAmount cover only the returned rows (hasMore is true when more rows matched); matchCount and matchTotalAmount cover every match. With categoryName, a split is matched by its children; rows carry parent_id. ' +
+    'Returns up to limit rows (default 100), newest first, as { transactions, count, totalAmount, hasMore, matchCount, matchTotalAmount, month }. count and totalAmount cover only the returned rows (hasMore is true when more rows matched); matchCount and matchTotalAmount cover every match, so use them for a full total. With categoryName, a split is matched by its children; rows carry parent_id. ' +
     'An unknown category or payee name returns an empty list with an error field. For other date ranges or aggregation use actual_query_run.',
   inputSchema: InputSchema,
   call: async (args: unknown, _meta?: unknown) => {
@@ -145,11 +146,10 @@ const tool: ToolDefinition = {
       return dateB.localeCompare(dateA);
     });
     
+    const { matchCount, matchTotalAmount } = matchTotals(filtered);
     // #755: computed against the slice, so it agrees with the rows returned even for a negative limit.
     const limited = filtered.slice(0, input.limit || 100);
     const hasMore = filtered.length > limited.length;
-    // Every match, not only the returned slice, so a total never depends on the limit.
-    const { matchCount, matchTotalAmount } = matchTotals(filtered);
     
     // Enrich transactions with account names (reuse already-fetched accounts)
     const accountMap = new Map(accounts.map((acc: any) => [acc.id, acc.name]));

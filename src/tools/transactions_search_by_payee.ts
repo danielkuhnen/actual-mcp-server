@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import type { ToolDefinition } from '../../types/tool.d.js';
 import adapter from '../lib/actual-adapter.js';
-import { matchTotals, withoutRawSyncedData } from '../lib/search-rows.js';
 import { CommonSchemas } from '../lib/schemas/common.js';
+import { matchTotals } from '../lib/search-rows.js';
+import { withoutRawSyncedData } from '../lib/fiwell-search-rows.js';
 import { expandSplitsForSearch } from '../lib/split-search.js';
 import { idSetByName } from '../lib/actual-adapter/filter-ids.js';
 
@@ -21,7 +22,7 @@ const tool: ToolDefinition = {
   name: 'actual_transactions_search_by_payee',
   description:
     'Search transactions by payee name (case-insensitive exact match, e.g. "Amazon"), optionally narrowed by a YYYY-MM-DD date range, accountId, categoryName and an amount range in integer cents. Read-only; off-budget accounts are included. ' +
-    'Returns up to limit rows (default 100), newest first, as { transactions, count, totalAmount, hasMore, matchCount, matchTotalAmount, payeeName }, each row with accountName; count and totalAmount cover only the returned rows, hasMore is true when more rows matched, and matchCount and matchTotalAmount cover every match. With categoryName, a split is matched by its children; rows carry parent_id. ' +
+    'Returns up to limit rows (default 100), newest first, as { transactions, count, totalAmount, hasMore, matchCount, matchTotalAmount, payeeName }, each row with accountName; count and totalAmount cover only the returned rows, hasMore is true when more rows matched, matchCount and matchTotalAmount cover every match. With categoryName, a split is matched by its children; rows carry parent_id. ' +
     'An unknown payee or category name returns an empty list with an error field. With a payee id use actual_transactions_filter; for per-payee totals use actual_transactions_aggregate.',
   inputSchema: InputSchema,
   call: async (args: unknown, _meta?: unknown) => {
@@ -64,9 +65,11 @@ const tool: ToolDefinition = {
       allTransactions = await adapter.getTransactions(input.accountId, input.startDate, input.endDate);
     } else {
       const allAccounts = await adapter.getAccounts();
+      // A failed account read fails the search, as in by_month: swallowing it returned totals that
+      // were short with no sign of it, while matchTotalAmount promises every match (#887).
       const perAccount = await Promise.all(
         allAccounts.map((acc: any) =>
-          adapter.getTransactions(acc.id, input.startDate, input.endDate).catch(() => [])
+          adapter.getTransactions(acc.id, input.startDate, input.endDate)
         )
       );
       // Deduplicate by id (split transactions appear in both parent and child accounts)
@@ -142,11 +145,10 @@ const tool: ToolDefinition = {
       return dateB.localeCompare(dateA);
     });
     
+    const { matchCount, matchTotalAmount } = matchTotals(filtered);
     // #755: computed against the slice, so it agrees with the rows returned even for a negative limit.
     const limited = filtered.slice(0, input.limit || 100);
     const hasMore = filtered.length > limited.length;
-    // Every match, not only the returned slice, so a total never depends on the limit.
-    const { matchCount, matchTotalAmount } = matchTotals(filtered);
     
     // Enrich transactions with account names
     const accounts = await adapter.getAccounts();

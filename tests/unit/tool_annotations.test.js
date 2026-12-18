@@ -144,7 +144,7 @@ check('every *_delete tool is classified destructive', () => {
   const missing = names.filter((n) => /_delete$/.test(n) && !_ANNOTATION_SETS.DESTRUCTIVE.has(n));
   assert.strictEqual(missing.length, 0, `deletes not marked destructive: ${missing.join(', ')}`);
   // And the non-obvious members are present for reasons recorded at the set.
-  for (const n of ['actual_accounts_close', 'actual_transactions_update', 'actual_payees_merge']) {
+  for (const n of ['actual_accounts_close', 'actual_transactions_update', 'actual_payees_merge', 'actual_dashboard_pages_reset' /* #707: replaces the widgets, no undo */]) {
     assert.ok(_ANNOTATION_SETS.DESTRUCTIVE.has(n), `${n} must be marked destructive`);
   }
 });
@@ -194,7 +194,7 @@ check('#841: a compact tool is destructive when ANY legacy tool it maps to is', 
 
 check('manage_accounts is open-world (bank_sync) and the other compact writers are not (#676)', () => {
   assert.strictEqual(annotationsFor('manage_accounts').openWorldHint, true);
-  for (const n of ['manage_categories', 'manage_payees', 'manage_rules', 'manage_schedules', 'manage_tags', 'manage_transactions', 'manage_budget_months', 'manage_budget_files']) assert.strictEqual(annotationsFor(n).openWorldHint, false, n);
+  for (const n of ['manage_categories', 'manage_payees', 'manage_rules', 'manage_schedules', 'manage_transactions', 'manage_budget_months', 'manage_budget_files']) assert.strictEqual(annotationsFor(n).openWorldHint, false, n);
 });
 
 check('NEGATIVE: a compact name nobody classified publishes no safety claim', () => {

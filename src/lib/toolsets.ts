@@ -33,7 +33,7 @@
  */
 
 import { ToolUnavailableError, type ToolUnavailableSetting } from './errors.js';
-import { resolveToolAlias } from './tool-aliases.js';
+import { COMPACT_ALIAS_DETAILS, resolveToolAlias } from './tool-aliases.js';
 
 /** Every registered tool belongs to exactly ONE of these (guarded by the unit test). */
 export const TOOLSETS = {
@@ -48,6 +48,8 @@ export const TOOLSETS = {
     'actual_server_info',
     'actual_server_get_version',
     'actual_tags_list',
+    'actual_dashboard_pages_list',
+    'actual_dashboard_widgets_list',
     'actual_account_groups_list',
     'actual_budgets_list_available',
     'actual_budgets_get_all',
@@ -129,6 +131,15 @@ export const TOOLSETS = {
     'actual_tags_create',
     'actual_tags_update',
     'actual_tags_delete',
+    'actual_dashboard_pages_create',
+    'actual_dashboard_pages_rename',
+    'actual_dashboard_pages_delete',
+    'actual_dashboard_pages_reset',
+    'actual_dashboard_widgets_add',
+    'actual_dashboard_widgets_update',
+    'actual_dashboard_widgets_remove',
+    'actual_dashboard_widgets_copy',
+    'actual_dashboard_layout_update',
     'actual_accounts_close',
     'actual_accounts_reopen',
     'actual_payees_merge',
@@ -252,6 +263,15 @@ export const WRITE_CAPABLE: ReadonlySet<string> = new Set([
   'actual_category_groups_create',
   'actual_category_groups_delete',
   'actual_category_groups_update',
+  'actual_dashboard_pages_create',
+  'actual_dashboard_pages_delete',
+  'actual_dashboard_pages_rename',
+  'actual_dashboard_pages_reset',
+  'actual_dashboard_layout_update',
+  'actual_dashboard_widgets_add',
+  'actual_dashboard_widgets_copy',
+  'actual_dashboard_widgets_remove',
+  'actual_dashboard_widgets_update',
   'actual_notes_update',
   'actual_payees_create',
   'actual_payees_delete',
@@ -391,6 +411,9 @@ function resolveLegacy(registeredNames: readonly string[], settings: ToolsetSett
   // De-duplicated after mapping: an operator migrating may list the old and the new name side
   // by side, which must publish (and report) the tool once.
   const extras = [...new Set(splitList(settings.tools).map((t) => {
+    // #705: an alias of a COMPACT tool (manage_tags) is not a legacy name. It stays as written so the
+    // unknown-tool error below names the word the operator wrote, instead of its compact target.
+    if (COMPACT_ALIAS_DETAILS.has(t)) return t;
     const tool = resolveToolAlias(t);
     if (tool !== t) mappedAliases.push(Object.freeze({ alias: t, tool }));
     return tool;
@@ -488,10 +511,16 @@ export function resolvePublishedToolNames(
   // it; a compact tool named there selects every legacy tool its actions call, so each of its
   // actions works, while MCP_READ_ONLY still wins over it (it hides in the legacy pass).
   const compactExtras: string[] = [];
+  // #705: names written as an alias of a compact tool (manage_tags); see the compact branch.
+  const compactAliased: string[] = [];
   let legacySettings = settings;
   if (surface === 'compact') {
     const compactNames = new Set(compactTools.map((c) => c.name));
-    compactExtras.push(...new Set(splitList(settings.tools)));
+    // #705: a compact alias (manage_tags) publishes its target but selects ONLY the operations the
+    // alias may reach (COMPACT_ALIAS_DETAILS), so naming it never widens access to the target's others.
+    const written = [...new Set(splitList(settings.tools))];
+    compactAliased.push(...written.filter((t) => COMPACT_ALIAS_DETAILS.has(t) && compactNames.has(resolveToolAlias(t))));
+    compactExtras.push(...new Set(written.map((t) => (compactAliased.includes(t) ? resolveToolAlias(t) : t))));
     const unknown = compactExtras.filter((t) => !compactNames.has(t));
     if (unknown.length > 0) {
       const legacyNamed = unknown.filter((t) => legacyNames.has(t) || resolveToolAlias(t) !== t);
@@ -509,7 +538,7 @@ export function resolvePublishedToolNames(
     // The mirror of the compact case above: a compact name under `legacy` stops startup naming
     // the setting that would publish it, instead of the generic hint to use an actual_ name.
     const compactNames = new Set(compactTools.map((c) => c.name));
-    const compactNamed = [...new Set(splitList(settings.tools))].filter((t) => compactNames.has(t));
+    const compactNamed = [...new Set(splitList(settings.tools))].filter((t) => compactNames.has(t) || COMPACT_ALIAS_DETAILS.has(t));
     if (compactNamed.length > 0) {
       throw new Error(
         `Unknown tool in MCP_TOOLS: ${compactNamed.map((t) => `"${t}"`).join(', ')}. ` +
@@ -520,9 +549,19 @@ export function resolvePublishedToolNames(
   }
   const legacy = resolveLegacy(registeredNames, legacySettings);
   const selectedLegacy = new Set(legacy.selected);
+  const mappedAliases = [...legacy.mappedAliases];
   if (surface === 'compact') {
+    // A compact name written as itself selects everything it maps to; one written only through an
+    // alias does not, so it is skipped here and its alias adds just its own operations below.
+    const aliasedOnly = new Set(compactAliased.map(resolveToolAlias));
     for (const tool of compactTools) {
-      if (compactExtras.includes(tool.name)) tool.legacy.forEach((n) => selectedLegacy.add(n));
+      const named = compactExtras.includes(tool.name) && (!aliasedOnly.has(tool.name) || splitList(settings.tools).includes(tool.name));
+      if (named) tool.legacy.forEach((n) => selectedLegacy.add(n));
+    }
+    for (const alias of compactAliased) {
+      const target = resolveToolAlias(alias);
+      mappedAliases.push(Object.freeze({ alias, tool: target }));
+      COMPACT_ALIAS_DETAILS.get(alias)!.legacy.forEach((n) => selectedLegacy.add(n));
     }
   }
   const published: string[] = [];
@@ -566,7 +605,7 @@ export function resolvePublishedToolNames(
     published: Object.freeze(published),
     hidden,
     registered: total,
-    mappedAliases: Object.freeze(legacy.mappedAliases),
+    mappedAliases: Object.freeze(mappedAliases),
     settings: Object.freeze({
       toolsets: Object.freeze(legacy.requested),
       tools: Object.freeze(surface === 'compact' ? compactExtras : legacy.extras),

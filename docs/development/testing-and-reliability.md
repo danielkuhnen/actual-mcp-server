@@ -43,7 +43,7 @@
 tests/
 ├── unit/                    # Unit tests (fast, isolated, offline)
 │   ├── transactions_create.test.js        # Zod schema validation (transactions_create)
-│   ├── generated_tools.smoke.test.js      # All 89 tools: stub adapter + correctness assertions
+│   ├── generated_tools.smoke.test.js      # All 100 tools: stub adapter + correctness assertions
 │   ├── schema_validation.test.js          # Negative-path schema tests (11+ tool schemas)
 │   ├── schema_json_openai_compat.test.js  # Published input and output schemas OpenAI/ECMA-262 regex-compatible (#293, #642)
 │   ├── schema_published_parity.test.js    # Zod and the SDK Ajv validator accept the same inputs; no regex flags (#588)
@@ -51,7 +51,7 @@ tests/
 ├── e2e/                     # End-to-end tests
 │   ├── mcp-client.playwright.spec.ts      # Protocol tests (fast, no Docker)
 │   ├── docker.e2e.spec.ts                 # Docker smoke integration (full stack)
-│   ├── docker-all-tools.e2e.spec.ts       # All-tools Docker E2E (89 tools)
+│   ├── docker-all-tools.e2e.spec.ts       # All-tools Docker E2E (100 tools)
 │   ├── compact-surface.e2e.spec.ts        # Compact-surface E2E (15 tools, project docker-e2e-compact-stdio, #681)
 │   └── run-docker-e2e.sh                  # Docker test orchestrator
 └── manual/                  # Live integration tests (real Actual Budget)
@@ -134,7 +134,7 @@ npx playwright test tests/e2e/docker-all-tools.e2e.spec.ts
 **What Docker E2E tests verify:**
 - ✅ Docker build works correctly
 - ✅ Container networking (MCP ↔ Actual Budget)
-- ✅ Real tool execution (**all 89 tools at 100% coverage**)
+- ✅ Real tool execution (**all 100 tools at 100% coverage**)
 - ✅ Session management and persistence
 - ✅ Production-like deployment
 - ✅ Error handling and validation (15+ error scenarios)
@@ -142,7 +142,7 @@ npx playwright test tests/e2e/docker-all-tools.e2e.spec.ts
 
 **Test Suites:**
 - **docker.e2e.spec.ts**: Basic smoke tests (11 tests)
-- **docker-all-tools.e2e.spec.ts**: Comprehensive all-tools test (89 tools, 80+ test cases)
+- **docker-all-tools.e2e.spec.ts**: Comprehensive all-tools test (100 tools, 80+ test cases)
 - **compact-surface.e2e.spec.ts** (#681): the compact leg. Playwright project `docker-e2e-compact-stdio`, run as Step 6c of `run-docker-e2e.sh` over stdio with `MCP_E2E_TOOL_SURFACE=compact` (the stdio client passes it to the server as `MCP_TOOL_SURFACE`). It checks the published 15-tool list, the `get_context` version, a `manage_accounts` create with its `list_entities` read-back and delete, and the refusal of a direct legacy call. Per-action coverage of the compact tools is in `docker-all-tools.e2e.spec.ts`
 
 ### Multi-user ACL E2E (`scripts/acl-e2e.sh`)
@@ -268,7 +268,7 @@ This paragraph is load bearing: `tests/unit/dual_transport_gate.test.js` anchors
 
 **Step 9 cleans up after itself (#576).** `scripts/regression-270-stall.mjs` (and the `scripts/diag-270-http.mjs` diagnostic) run AFTER the runner's zero-residue assertion, so whatever they create was invisible to it. Each run names its objects `MCP-REG270-<label>-<run id>` (or `MCP-DIAG270-...`, the run id being a 13-digit `Date.now()`), a shape `TEST_OBJECT_RE` in `tests/manual/residue.js` already matches, and deletes exactly that run's categories and groups before exiting, also when the stalled op hung or SIGINT or SIGTERM was sent to the script's own pid. A terminal Ctrl-C signals the whole process group, which kills the stall script's `docker exec` stdio child too, so that run's objects are left to the next run's pre-run sweep. Every cleanup call is bounded and the first timeout ends the cleanup rather than queueing behind the stalled op; a crashed run's leftovers are removed by the next run's pre-run sweep. Then `scripts/assert-no-residue.mjs` re-asserts zero residue after step 9 (one settled re-check, exit 3 on a real leak), and only after that does the script write `.release/dual-transport-report.json`. The report is removed at the start of every run, so a run that fails at any step leaves no evidence behind.
 
-**The stdio leg starts from a fresh test budget snapshot (#595).** Every stdio op downloads the test budget into an empty data dir and replays every sync message newer than the server's stored file, and nothing else refreshes that file, so the replay grew by about 800 messages per `full` run until a load crossed the 30 s op timeout (62,899 messages on 2026-10-26). Inside step 8 at `normal`, `extended` and `full`, right before the stdio runner, the script pipes `scripts/refresh-test-budget-snapshot.mjs` into the bearer container as `app`, under a 300 s `timeout`. It downloads the budget into a throwaway dir, checks the open budget is the designated one, re-uploads it with upstream `upload-budget` (same groupId, so `BEARER_BUDGET_SYNC_ID` and `MCP_TEST_BUDGET_SYNC_ID` stay valid; `sync-reset` would assign a new one and is never used), checks the server still lists the same file for that groupId, then downloads it cold once more and fails if that replay exceeds `REFRESH_MAX_REPLAY` (200). It writes to the server, so it refuses unless `MCP_TEST_BUDGET_SYNC_ID` is set and equals the loaded budget (exit 2), when the designation is a budget the OIDC instance serves (exit 3, the script passes those ids as `MCP_REFRESH_FORBIDDEN_SYNC_IDS`), or when its data dir would be inside `/app/data` (exit 4); it times out with exit 5. Any non-zero exit ends the run before the stdio leg. Run it by hand the same way: `docker exec -i -u app -w /app -e MCP_TEST_BUDGET_SYNC_ID=<id> actual-mcp-bearer-backend node --input-type=module - < scripts/refresh-test-budget-snapshot.mjs`.
+**The stdio leg starts from a fresh test budget snapshot (#595).** Every stdio op downloads the test budget into an empty data dir and replays every sync message newer than the server's stored file, and nothing else refreshes that file, so the replay grew by about 800 messages per `full` run until a load crossed the 30 s op timeout (62,899 messages on 2026-10-26). Inside step 8 at `normal`, `extended` and `full`, right before the stdio runner, the script pipes `scripts/refresh-test-budget-snapshot.mjs` into the bearer container as `app`, under a 300 s `timeout`. It downloads the budget into a throwaway dir, checks the open budget is the designated one, idles 6 s (`REFRESH_SETTLE_MS`) so the upload does not go out on a connection the server closed during the export, re-uploads it with upstream `upload-budget` (same groupId, so `BEARER_BUDGET_SYNC_ID` and `MCP_TEST_BUDGET_SYNC_ID` stay valid; `sync-reset` would assign a new one and is never used), checks the server still lists the same file for that groupId, then downloads it cold once more and fails if that replay exceeds `REFRESH_MAX_REPLAY` (200). It writes to the server, so it refuses unless `MCP_TEST_BUDGET_SYNC_ID` is set and equals the loaded budget (exit 2), when the designation is a budget the OIDC instance serves (exit 3, the script passes those ids as `MCP_REFRESH_FORBIDDEN_SYNC_IDS`), or when its data dir would be inside `/app/data` (exit 4); it times out with exit 5. Any non-zero exit ends the run before the stdio leg. Run it by hand the same way: `docker exec -i -u app -w /app -e MCP_TEST_BUDGET_SYNC_ID=<id> actual-mcp-bearer-backend node --input-type=module - < scripts/refresh-test-budget-snapshot.mjs`.
 
 **An unreadable listing is never "zero residue" (#583).** A listing is readable only when its tool returns the array under its own key (decided by shape, never by message text). Anything else (error text, `null`, another object, a thrown call) makes `findResidue` name that tool in `unreadable`, and `assertNoResidue` throws `ResidueUnreadableError` before counting, so a partly read budget is neither certified clean nor reported as a residue count. The runner exits 1 for it, after printing the failed-assertion ledger when there is one, and `scripts/assert-no-residue.mjs` exits 1 ("could not check"); exit 3 stays reserved for residue that was actually seen. The pre-run sweep stays best effort: it removes what it could read and names what it could not, without printing "budget already clean".
 
@@ -292,14 +292,18 @@ This paragraph is load bearing: `tests/unit/dual_transport_gate.test.js` anchors
 | File | What it tests |
 |---|---|
 | `transactions_create.test.js` | Zod schema: valid input accepted, empty input rejected |
-| `generated_tools.smoke.test.js` | All 89 tools: stub adapter, call succeeds, response shape correct |
+| `generated_tools.smoke.test.js` | All 100 tools: stub adapter, call succeeds, response shape correct |
 | `schema_validation.test.js` | Negative-path schemas: `rules_create`, `budget_updates_batch`, `budgets_transfer`, `budgets_set_amount` |
 | `budget_updates_batch.test.js` | `actual_budget_updates_batch` through the real tool and adapter with raw api stubs: per-item `succeeded`/`failed`, all-items-failing is a normal result, exact Zod messages, whole-call failure propagates, no raw import or `console.*` in the tool (#516) |
-| `rules_create.test.js` | `actual_rules_create` characterisation (#485): the imperative rejections and their exact messages, what is deliberately not rejected, stubbing `adapter.createRule` at the tool boundary so it is unchanged by the schema extraction and the adapter guard. #710: array values for `oneOf` and `notOneOf`, booleans for `cleared`, `reconciled`, `transfer`, `parent`, and the exact refusal for each wrong shape. #711: the shared operator map (field order, `payee_name`, `category_group`), the newly accepted operators reaching the adapter as written, and the exact refusal for an unknown field, a wrong operator (with the id-field hint), and a wrong `isbetween` value |
+| `rules_create.test.js` | `actual_rules_create` characterisation (#485): the imperative rejections and their exact messages, what is deliberately not rejected, stubbing `adapter.createRule` at the tool boundary so it is unchanged by the schema extraction and the adapter guard. #710: array values for `oneOf` and `notOneOf`, booleans for `cleared`, `reconciled`, `transfer`, `parent`, and the exact refusal for each wrong shape. #711: the shared operator map (field order, `payee_name`, `category_group`), the newly accepted operators reaching the adapter as written, and the exact refusal for an unknown field, a wrong operator (with the id-field hint), and a wrong `isbetween` value. #867: a `date` `isbetween` range reaches the adapter as written; numbers, months, a day that does not exist, a plain day and dates on `amount` are refused with the exact message, and a range without `num2` names both bounds |
 | `adapter_rule_reference_guard.test.js` | The adapter guard that refuses a rule naming a missing category, payee or account (#485), driven through the real `adapter.createRule`: tombstoned payee, category group id, closed account, list values, one listing per kind, one drain; #522: the same guard on `updateRule`, `upsertRule` (both branches) and `updatePayee` category, new-references-only diff on update, op-aware extraction (`and`, text ops, template), `createRule` not retried, prototype-named fields |
 | `adapter_tag_create_preserve.test.js` | A create on an existing tag name keeps the colour and description the call does not supply (#700), driven through the real `adapter.createTag` with raw api stubs: stored values filled in, a supplied value wins, an explicit empty description replaces, an unlisted or differently cased name passes through untouched (a deleted name is never listed; the E2E revive test covers it), the listing and the write share one write cycle, and a retried create does not list again |
+| `dashboard_pages.test.js` | #707: the four dashboard page write tools through the real adapter with raw api stubs: create returns the id and is not retried, rename, delete and reset refuse an unknown page as a typed `NotFoundRefusal` with no raw write (upstream would create a ghost page or do nothing), deleting the only page is a `ConflictRefusal` naming `actual_dashboard_pages_reset`, and the schema refusals |
+| `compact_manage_dashboards.test.js` | #707: `manage_dashboards` rows and legacy mapping, missing and foreign keys, name length bounds, a malformed `page_id`, the compact wording of the last-page refusal, read-only hiding, the published schema, annotations and the size of the tool entry |
+| `dashboard_widgets.test.js` | #708: the five dashboard widget and layout write tools through the real adapter with raw api stubs: add generates the id, leaves the `x` and `y` keys out when not given (upstream then places the widget at the end), fills the default size and is not retried; every unknown page, widget or custom report and a widget of another page are typed `NotFoundRefusal` with no raw write; update sends only `id` and `meta` and applies the rules of the stored type in the same words as add; the layout update sends only the four numbers; the meta size and depth bounds at the limit and one over; and the schema refusals (caller id, x without y, `x + width` over 12 with the width omitted, duplicate and missing layout keys) |
+| `dashboard_reads.test.js` | #706: `adapter.getDashboardPages` and `getDashboardWidgets` through the real adapter with raw api stubs: pages in `sort_order` then id order, `tombstone` dropped from pages and widgets, `meta` kept as null or an object, widgets with and without `page_id`, an unknown page is a typed `NotFoundRefusal` naming `actual_dashboard_pages_list` with no widget read, the two legacy tools, and the `page_id` schema refusals |
 | `adapter_tags_update_guard.test.js` | A rename onto a name another tag has is a typed `ConflictRefusal` (#701), driven through the real `adapter.updateTag` with raw api stubs: a live name is refused before the write, the upstream UNIQUE failure for a deleted name is converted, the tag's own name and a different case pass, and every other rejection propagates untouched |
-| `rules_create_batch.test.js` | `actual_rules_create_batch` through the real tool and adapter (#485): one drain, per-item verdicts and original indices, no rollback, plain-object APIError text, rate limit per item, infrastructure abort, cooperative deadline, pre-write refusals; #522: batch refusal suffix, forced shutdown after an infrastructure abort on stdio. #710: array and boolean value checks apply per item. #711: the shared operator map applies per item (an `isbetween` item is created, an unknown field fails with its exact message) |
+| `rules_create_batch.test.js` | `actual_rules_create_batch` through the real tool and adapter (#485): one drain, per-item verdicts and original indices, no rollback, plain-object APIError text, rate limit per item, infrastructure abort, cooperative deadline, pre-write refusals; #522: batch refusal suffix, forced shutdown after an infrastructure abort on stdio. #710: array and boolean value checks apply per item. #711: the shared operator map applies per item (an `isbetween` item is created, an unknown field fails with its exact message). #867: a date range is checked per item |
 | `adapter_set_budget_batch.test.js` | `adapter.setBudgetBatch`: one drain (write-cycle witness), guard reads before the first write, refused items never reach a raw write (category, month, income carryover), per-item catch, last write wins, cooperative deadline (#516); no `batchBudgetUpdates` bracket in `setBudgetBatch` or `transferBudgetAmount`, a detached-rejection tripwire stub plus a comment-stripped source guard, a rejected apply is a failed item, and the transfer's first-write and partial-transfer failures with infrastructure classification kept (#539) |
 | `adapter_transaction_split_guard.test.js` | Split totals (#748): a parent amount alone, a child amount and a child delete are refused when the children would stop summing to the parent (also per item in the batch); repair, sole-child delete and `subtransactions` edits pass; no extra read for non-split or non-amount updates; a refusal creates no payee |
 | `adapter_transaction_batch_abort.test.js` | `adapter.updateTransactionBatch` infrastructure abort (#521): legacy stdio forced shutdown, pooled keep or drop depending on the trailing sync, per-item rate limit and non-infrastructure rejection, applied/unknown/not-attempted counts, `cause` |
@@ -346,6 +350,7 @@ This paragraph is load bearing: `tests/unit/dual_transport_gate.test.js` anchors
 | `tdqs_capture_env.test.js` | #679: the TDQS harness `captureEnv`: `compact` and `legacy` always set the surface, `MCP_TOOLSETS=all`, empty `MCP_TOOLS` and `MCP_READ_ONLY=false` so a repo `.env` cannot leak into a capture; an unknown, `all` or missing surface throws naming `legacy` and `compact`; importing the module runs no CLI command; `capture --surface bogus` exits 2 with usage and writes no file |
 | `compact_search_transactions.test.js` | #673: `search_transactions`: one positive per `by` row with exact legacy name and renamed arguments (no defaults sent); not-valid-for-row, bad date, month, amount, limit, offset and null refusals call nothing; flat schema, description, read-only annotation and the 4b rewrite; #756: `category` and `payee` refuse a missing or null name, and the off-budget refusal names `search_transactions with by account` |
 | `search_match_totals.test.js` | #887: the four legacy search tools return `matchCount` and `matchTotalAmount` over every match before the slice, on success, not-found, empty, non-array and by_amount caught-error results; null amounts, split children and off-budget rows; an account that cannot be read fails the by_payee and by_category search instead of shortening the totals (the only cover for that path: no tool input makes a single account read fail, so the Docker E2E stack cannot force it) |
+| `raw_synced_data_listings.test.js` | #888 (ADR 0008): the seven tools that list transactions return no `raw_synced_data` on a row or split child, keep every other field and do not change the adapter's rows; the query tool returns the field when named and refuses a misspelled one; both query descriptions say it is large and only for troubleshooting bank sync, also with `MCP_TOOLSETS=chat` (#895) |
 | `search_has_more.test.js` | #755: the four legacy search tools return `hasMore` computed before the slice: truncated, exact fit and fewer-than-limit per tool, `count` and `totalAmount` still covering the returned rows, and the unknown-name and empty results carrying `hasMore: false` |
 | `search_split_children.test.js` | #750: the five legacy search tools match a split's children (not its parent) when a category, a payee with a category, or notes is searched: the child with `parent_id`, the right `totalAmount`, the parent's notes still matching, a non-matching category returning nothing, an unknown category keeping its error result, and the unrelated searches unchanged; plus the `expandSplitsForSearch` and `childNotesMatch` helpers |
 | `search_offbudget_explicit_account.test.js` | #756: the legacy `actual_transactions_filter`, `_search_by_category` and `_search_by_month` refuse an explicit off-budget `accountId` with a typed `OutOfRangeRefusal` naming the id and `actual_transactions_get` before any fetch; an on-budget or absent id, an unknown id (filter keeps `{ result: [] }`, category and month keep the not-found refusal), and the payee, amount and get tools are unchanged; the helper alone |
@@ -359,7 +364,7 @@ This paragraph is load bearing: `tests/unit/dual_transport_gate.test.js` anchors
 | `compact_list_budget_months.test.js` | #674: `list_budget_months`: no month lists months, a month routes to the one-month tool; malformed month, null, number and unknown property refused; published schema, description, read-only annotation and the 4b rewrite |
 | `compact_run_query.test.js` | #674: `run_query`: the query passes through unchanged; stacked-statement, GraphQL and validator refusals name `run_query` never `actual_query_run`, never reach the adapter, and keep query text out of the logs |
 | `compact_manage_accounts.test.js` | #676: `manage_accounts`: each of the seven actions and both entity routes maps to the exact legacy name and arguments (entity never forwarded); per-entity required fields, `close` entity rule, empty update, transfer account equal to id, month id on set_note refused; read-only hides it; annotations are destructive and open-world |
-| `compact_manage_categories.test.js` | #676: `manage_categories`: create, update, delete and set_note with both entity routes map to the exact legacy name and arguments; required `group_id` for a category, `hidden` only for a group, empty update and month id refusals; read-only hides it |
+| `compact_manage_categories.test.js` | #676: `manage_categories`: create, update, delete and set_note with both entity routes map to the exact legacy name and arguments; required `group_id` for a category, `hidden` only for a group, empty update and month id refusals; read-only hides it; the tag routes folded in from the former `manage_tags` test (#705) |
 | `adapter_category_is_income.test.js` | #764: group create with `is_income` true sets and verifies the flag (compensating delete, exact texts), a category takes its group's flag, a contradiction or a move across kinds is a `ConflictRefusal` with no raw write, a rename reads no group, the repair path, same-drain group create |
 | `accounts_update_group.test.js` | #816: the real adapter `updateAccount` with `account_group_id`: a known group reaches the write after one groups read, null ungroups with no read, an unknown group is a typed `NotFoundRefusal` and writes nothing; the legacy tool accepts the field alone and refuses a malformed id |
 | `adapter_category_group_guard.test.js` | #763: the adapter refuses `createCategory` and `updateCategory` with an unknown or deleted `group_id` (typed `NotFoundRefusal`, exact legacy text, raw write not called); hidden groups accepted; an update without `group_id` never reads the group listing; a group created earlier in the same drain is visible |
@@ -367,8 +372,7 @@ This paragraph is load bearing: `tests/unit/dual_transport_gate.test.js` anchors
 | `adapter_payee_transfer_rename_and_create_notes.test.js` | #765: `adapter.updatePayee` refuses any `name` on a transfer payee (alone or with `category`) with a typed `ConflictRefusal` and the exact text, writing nothing; `category` alone, an ordinary rename and the not-found refusal are unchanged; `adapter.createPayee` strips `notes` from the raw create, stores it as the payee's note with a polled read-back, writes none for an empty or absent `notes`, and a failed write or read-back reports the id and that the payee exists |
 | `categories_create.test.js` | #763: `actual_categories_create` lets a `NotFoundRefusal` through with its class and exact text (no `Failed to create category:` prefix) |
 | `compact_manage_payees.test.js` | #676: `manage_payees`: five actions map to the exact legacy name and arguments; `category: null` forwarded, merge bounds and renames, empty update, month id refusals; read-only hides it |
-| `compact_manage_tags.test.js` | #676: `manage_tags`: three actions map to the exact legacy name and arguments, flat update; empty update keeps the legacy refusal message, unknown fields, bad ids and empty tags refused; read-only hides it; not open-world |
-| `compact_manage_rules.test.js` | #677: `manage_rules`: five actions map to the exact legacy name and arguments with no injected default; `conditions_op` renamed, camelCase kept inside batch items and a snake_case item key refused; update action without `op`, 51 rules, delete with conditions refused; a legacy validation error and the rewrite of a legacy name pass through; read-only hides all five. #711: the description names the new fields and operators, an `isbetween` condition passes the compact schema and the real legacy handler, and an unknown field is refused there |
+| `compact_manage_rules.test.js` | #677: `manage_rules`: five actions map to the exact legacy name and arguments with no injected default; `conditions_op` renamed, camelCase kept inside batch items and a snake_case item key refused; update action without `op`, 51 rules, delete with conditions refused; a legacy validation error and the rewrite of a legacy name pass through; read-only hides all five. #711: the description names the new fields and operators, an `isbetween` condition passes the compact schema and the real legacy handler, and an unknown field is refused there. #867: the description names `isbetween` on `date`, a date range reaches the legacy call as sent, and a range without `num2` is refused on every write action |
 | `compact_manage_schedules.test.js` | #677: `manage_schedules`: three actions map to the exact legacy name and arguments; `amount_op` and `reset_next_date` renamed, no default injected; bad date, isbetween without a range (the translated #527 text), null on create and on non-clearable keys, delete with extra keys refused; the published `type` arrays carry no `anyOf`; read-only hides all three |
 | `budget_income_guard.test.js` | #759: through the real tools and adapter with raw api stubs: `set_amount` on an income category is refused on an envelope-shaped month (typed out-of-range, `{ success: false }` from the tool, no write) and written once on a tracking-shaped month; `transfer` into or out of an income category is refused before any write on both shapes; a target above 2251799813685247 is refused before the source write; a batch income amount item fails alone, reads the month once, and the carryover text is unchanged; the amount bound at the schema; the pure helpers |
 | `budgets_set_carryover_income.test.js` | #771: through the real adapter with raw api stubs: `set_carryover` on an income category is refused as a ConflictRefusal with no `budget-set-carryover` text and no raw write; an unknown category is a NotFoundRefusal; an expense category still writes |
@@ -406,7 +410,7 @@ This paragraph is load bearing: `tests/unit/dual_transport_gate.test.js` anchors
 | `tool_name_case.test.js` | #652: every `IMPLEMENTED_TOOLS` name is lower snake_case `actual_<domain>_<action>`; fixtures prove a camelCase, unprefixed or double-underscore name is reported |
 | `tool_output_schema.test.js` | #642: `outputSchema` + `structuredContent` for exactly `actual_accounts_list` and `actual_accounts_get_balance`: `frameToolResult` (byte-identical without a verdict, `isError` and no `structuredContent` on a mismatch), `callToolChecked` verdicts and the `output_mismatch` log outcome (tool name and issue paths only, no values), unlisted upstream fields survive, an uncovered tool is unchanged, published schemas are root `type: "object"`, loose, non-empty, SDK `ListToolsResultSchema`-parsable (a `z.union` fixture built with `io: 'output'` fails it), and the real HTTP and stdio call handlers keep the verdict |
 | `rules_update_schedules_schema.test.js` | #486: input schemas of `rules_update` (`op` required), `schedules_create` and `schedules_update` keep their Zod rejections (code and path) after the description trim; #527: the `{ num1, num2 }` range amount and its `amountOp` refusals; #478: monthly `patterns`, their refusals, the strict recur config and the optional `endMode`, on both tools and in `tools/list` |
-| `rules_update_operators.test.js` | #703: `actual_rules_update` accepts the tag operators `hasTags` and `hasAnyTag` on `notes`, refuses them on another field with the exact message, and refuses a value with no tag in it; no adapter write on a refusal. #710: the same array and boolean value checks on update. #711: the shared operator map on update, with the same exact messages as `actual_rules_create` |
+| `rules_update_operators.test.js` | #703: `actual_rules_update` accepts the tag operators `hasTags` and `hasAnyTag` on `notes`, refuses them on another field with the exact message, and refuses a value with no tag in it; no adapter write on a refusal. #710: the same array and boolean value checks on update. #711: the shared operator map on update, with the same exact messages as `actual_rules_create`. #867: a date range on update |
 | `rules_required_lists_and_set_values.test.js` | #762: an empty `conditions` or `actions` list is refused on `rules_create`, `rules_update` (key present), `rules_create_or_update` and each `rules_create_batch` item (the item goes to `failed`, the rest are created); an update that omits a list keeps the stored one; a `set` value of the wrong type for `amount`, `date`, `cleared`, `reconciled`, `transfer` or `parent` is refused with the exact message on every path; a truthy `options.template` or `options.formula` skips the type check; no adapter call on a refusal |
 | `rules_operator_drift.test.js` | #711: cuts `TYPE_INFO` and `FIELD_INFO` out of the installed `@actual-app/api` dist by their anchors and requires `CONDITION_FIELD_OPERATORS` to equal them, both directions, except the recorded exceptions (`saved`, `transfer` and `parent` omitted, text operators refused on id fields, internal `and`); #766: fails when the installed `prepareTransactionForRules` starts to assign `transfer` or `parent`; fails, never skips, when an anchor moves; fixtures prove a missing operator, a new upstream field and an extra local field are each reported |
 | `rules_never_matching_fields.test.js` | #766: a `transfer` or `parent` rule condition is refused with the exact message and nothing written, on `actual_rules_create`, `_update`, `_create_or_update`, `_create_batch` (per item) and `manage_rules`; `cleared` still passes; the unknown-field list omits both |
@@ -447,7 +451,7 @@ This paragraph is load bearing: `tests/unit/dual_transport_gate.test.js` anchors
 npm run test:unit-js   # runs the full unit chain (~52 files) sequentially
 ```
 
-**Coverage**: 89/89 tools smoke-validated (offline, stub adapter). 60+ negative-path assertions across 11+ tool schemas.
+**Coverage**: 100/100 tools smoke-validated (offline, stub adapter). 60+ negative-path assertions across 11+ tool schemas.
 
 ### 2. Adapter Tests
 
@@ -476,7 +480,7 @@ npm run test:adapter
 
 **Scenarios**:
 - MCP client connects to server
-- LibreChat loads all 89 tools
+- LibreChat loads all 100 tools
 - User performs complete workflow via chat
 
 **Run**:
@@ -484,7 +488,7 @@ npm run test:adapter
 npm run test:e2e
 ```
 
-**Status**: Fully operational. `docker-all-tools.e2e.spec.ts` covers all 89 tools end-to-end.
+**Status**: Fully operational. `docker-all-tools.e2e.spec.ts` covers all 100 tools end-to-end.
 
 ### 4. Connection Tests
 
@@ -505,7 +509,7 @@ npm run dev -- --test-actual-connection
 
 ### 5. Tool Tests (deprecated path; use unit tests instead)
 
-**Purpose**: Smoke test all 89 tools
+**Purpose**: Smoke test all 100 tools
 
 **Command**:
 ```bash
@@ -652,7 +656,7 @@ The `@actual-app/api` auto-release train publishes unattended, so **the notifica
 
 **Governing principle: when in doubt, notify.** Every control fails toward reporting, never toward silence. A control that fails quiet reproduces the original defect. Two drafts of the design got this backwards (a strict semver check that refused to file, and a `!cancelled()` guard blind to job timeouts) before review caught it.
 
-`dependency-update.yml` publishes a closed `TRAIN_OUTCOME` enum as a job output; the separate `report-train-failure` job switches on it:
+`dependency-update.yml` publishes a closed `TRAIN_OUTCOME` enum as a job output; the separate `report-train-failure` job switches on it. Since #863 the train is two jobs: `update-and-test` emits only the `noop_*` values (nothing when an update is ready), and only `release-update` emits `success`. An update that was built but not released (release job failed, cancelled or skipped) is a failure with reason `release_job_<result>`:
 
 | `TRAIN_OUTCOME` | Reporter action |
 |---|---|
@@ -665,7 +669,7 @@ The `@actual-app/api` auto-release train publishes unattended, so **the notifica
 Four properties are load bearing:
 
 1. **The enum is corroborated, not trusted.** It is single-sourced and written mid-job, so if it reports any non-`failure` value while a step concluded `failure`, the observed conclusion wins and the disagreement is stated in the issue.
-2. **The reporter is a separate job.** The main job runs `npm install @actual-app/api@^$LATEST`, executing registry postinstall code, and holds the App installation token that `actions/checkout` persists into `.git/config`. Granting it `issues: write` would put a tracker-write token in that process. The reporter instead holds only `issues: write` plus `actions: read` and checks out with `persist-credentials: false` and `ref: github.sha`.
+2. **The reporter is a separate job.** The build job runs `npm install @actual-app/api@^$LATEST`, executing registry postinstall code, and holds no write scope (#863). Granting it `issues: write` would put a tracker-write token in that process. The reporter instead holds only `issues: write` plus `actions: read` and checks out with `persist-credentials: false` and `ref: github.sha`.
 3. **No log scraping, ever.** The failing step name comes from the Actions jobs API, which makes "no credential material in the issue body" structural rather than conventional. `::add-mask::` redacts logs, not an API payload.
 4. **Errors are asymmetric.** A reporting error on a real failure leaves the run red. A reporting error on a healthy run degrades to a warning annotation, so a tracker blip cannot manufacture a phantom train failure.
 
@@ -806,10 +810,10 @@ Planned integrations:
 
 ### Current Coverage
 
-- **Unit Tests**: schema/shape smoke tests + 23 negative-path assertions across 89 tools
+- **Unit Tests**: schema/shape smoke tests + 23 negative-path assertions across 100 tools
 - **Adapter Tests**: Infrastructure smoke (retry, concurrency, lifecycle), not per-tool
 - **Docker E2E**: 68/70 tools with named tests (real Actual Budget server); 2 tools excluded (`budgets_list_available` and `budgets_switch` require ≥2 budgets, and the CI stack has 1). All 6 delete tools are named tests with list-absence assertions; `afterAll` is a safety fallback only.
-- **Live Integration**: 89/89 tools called against real budget (all delete tools are named tests in `tests/manual/tests/`). The four experimental operations (#840, #841, #842) are called only when the server sets `MCP_EXPERIMENTAL=budget_automations`; the three writes also need the Goal templates setting (and, for the automations save, its Budget automations UI sub-toggle) on in the budget, and `tests/manual/tests/budget_templates.js` and `tests/manual/tests/category_automations.js` report them as skipped otherwise
+- **Live Integration**: 100/100 tools called against real budget (all delete tools are named tests in `tests/manual/tests/`). The four experimental operations (#840, #841, #842) are called only when the server sets `MCP_EXPERIMENTAL=budget_automations`; the three writes also need the Goal templates setting (and, for the automations save, its Budget automations UI sub-toggle) on in the budget, and `tests/manual/tests/budget_templates.js` and `tests/manual/tests/category_automations.js` report them as skipped otherwise
 
 ### Coverage Goals
 
@@ -817,8 +821,8 @@ Planned integrations:
 |-----------|---------|--------|----------|
 | Unit Tests | 80% | 90% | High |
 | Adapter Tests | 100% | 100% | Maintain |
-| Integration Tests | 89/89 tools (live) | Maintain | Medium |
-| E2E Tests | All 89 tools (Docker) | Maintain | Medium |
+| Integration Tests | 100/100 tools (live) | Maintain | Medium |
+| E2E Tests | All 100 tools (Docker) | Maintain | Medium |
 
 ### Measuring Coverage
 
@@ -1050,7 +1054,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
                       /         \
                     /             \
                   /   Level 5:      \
-                /   Full E2E Tests    \    ← All 89 tools + Error scenarios
+                /   Full E2E Tests    \    ← All 100 tools + Error scenarios
               /     (Docker Stack)      \
             /                              \
           /        Level 4: Protocol E2E    \  ← MCP protocol compliance
@@ -1075,14 +1079,14 @@ This project follows a comprehensive testing strategy with multiple levels, from
 **Command:** `npm run test:adapter`
 
 **Coverage:**
-- ✅ All 89 tools registered correctly
+- ✅ All 100 tools registered correctly
 - ✅ Tool schemas valid (Zod validation)
 - ✅ Tool descriptions present
 - ✅ Basic tool invocation works
 
 **Test Files:**
 - `src/tests_adapter_runner.ts` - Main adapter test runner
-- `tests/unit/generated_tools.smoke.test.js` - All 89 tools smoke validation
+- `tests/unit/generated_tools.smoke.test.js` - All 100 tools smoke validation
 
 **Success Criteria:**
 - All tools found in registry
@@ -1107,7 +1111,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
 | File | What it tests | Assertions |
 |---|---|---|
 | `transactions_create.test.js` | Zod schema for `transactions_create`: valid input accepted, empty rejected | 2 |
-| `generated_tools.smoke.test.js` | All 89 tools: stub adapter, `call()` succeeds, response shape verified per-tool | 89 + shape checks |
+| `generated_tools.smoke.test.js` | All 100 tools: stub adapter, `call()` succeeds, response shape verified per-tool | 100 + shape checks |
 | `schema_validation.test.js` | Negative-path schema + runtime guards for 11+ tool schemas | 60+ |
 | `contributor_docs.test.js` | Contributor docs (AGENTS.md, CONTRIBUTING.md, PR template, SUPPORT.md, CODE_OF_CONDUCT.md): real scripts, tracked links, `AGENTS.md` required and short, PR template at most 40 lines, the docs-to-update section links a document in every row, instructions files defer to it (#496, #609, #697) | 20+ |
 | `toolsets.test.js` | Toolset policy: partition, preset, read-only set and its call-graph guard, refusal, fail-closed (#483); alias policy (#652) | 58 |
@@ -1135,6 +1139,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
 | `compact_search_transactions.test.js` | Compact `search_transactions`: seven rows, refusals, schema shape, 4b rewrite (#673), required names (#756), hasMore (#755) | 54 |
 | `search_has_more.test.js` | `hasMore` on the four legacy search tools (#755) | 32 |
 | `search_match_totals.test.js` | `matchCount` and `matchTotalAmount` on the four legacy search tools (#887) | 41 |
+| `raw_synced_data_listings.test.js` | `raw_synced_data` left out of every transaction listing, readable by name through the query tool (#888), and set apart in both query descriptions (#895) | 34 |
 | `search_split_children.test.js` | Split children in the legacy search tools (#750) | 36 |
 | `search_offbudget_explicit_account.test.js` | Explicit off-budget account refused on three legacy searches (#756) | 34 |
 | `search_duplicate_names.test.js` | A category or payee name shared by several entities in the legacy searches (#802) | 19 |
@@ -1148,7 +1153,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
 | `compact_run_query.test.js` | Compact `run_query`: pass-through, validator refusals name `run_query`, no query text in logs (#674) | 17 |
 | `compact_manage_transactions.test.js` | Compact `manage_transactions`: seven actions, refusals, read-only, annotations (#675) | 42 |
 | `compact_manage_accounts.test.js` | Compact `manage_accounts`: seven actions, entity routes, refusals, read-only, annotations (#676) | 34 |
-| `compact_manage_categories.test.js` | Compact `manage_categories`: four actions, entity routes, refusals, read-only (#676) | 26 |
+| `compact_manage_categories.test.js` | Compact `manage_categories`: four actions, entity routes (category, group, tag since #705), refusals, read-only (#676) | 54 |
 | `adapter_category_is_income.test.js` | Adapter: group flag set and verified on create, category takes its group's is_income, conflict refusals, rename reads no group, repair, same-drain (#764) | 14 |
 | `accounts_update_group.test.js` | Adapter and legacy tool: account update with `account_group_id`, null ungroup, unknown group refusal (#816) | 13 |
 | `adapter_category_group_guard.test.js` | Adapter: create or update of a category with an unknown or deleted group is refused (typed, exact text, no raw write), hidden group accepted, no listing read without `group_id`, same-drain group create, drain-cache use (#763) | 9 |
@@ -1160,7 +1165,6 @@ This project follows a comprehensive testing strategy with multiple levels, from
 | `transaction_update_transfer_counterpart.test.js` | Adapter and tools: update refuses a transfer payee that would duplicate an existing row (#874) |
 | `categories_create.test.js` | `actual_categories_create` rethrows a typed refusal unchanged, still wraps a plain failure (#763) | 2 |
 | `compact_manage_payees.test.js` | Compact `manage_payees`: five actions, refusals, null category, `transfer_acct` refused, read-only (#676, #760) | 26 |
-| `compact_manage_tags.test.js` | Compact `manage_tags`: three actions, refusals, read-only, size, annotations (#676) | 19 |
 | `compact_manage_rules.test.js` | Compact `manage_rules`: five actions, refusals, batch item keys, legacy passthrough, read-only (#677); new operators and unknown fields (#711) | 37 |
 | `compact_manage_schedules.test.js` | Compact `manage_schedules`: three actions, date and amount unions, refusals, read-only (#677) | 31 |
 | `budget_income_guard.test.js` | Budget writers: income `set_amount`, `transfer` and batch refusals by budget type, amount bound, helpers (#759) | 34 |
@@ -1188,7 +1192,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
 | `tools_list_size_budget.test.js` | tools/list size budget: total and per-tool ceilings, padded-description and 1-byte-under fixtures (#486) | 5 |
 | `tool_param_descriptions.test.js` | Every published input property is described at any depth; fixture self-test and no-validation-change pins (#639) | 10 |
 | `tool_titles.test.js` | Every published tool has a unique, well-formed title that agrees with its read-only hint (#641) | 27 |
-| `tool_aliases.test.js` | Deprecated camelCase budget aliases: same result, warn once, typo and inherited names refused, never listed (#652) | 8 |
+| `tool_aliases.test.js` | Deprecated camelCase budget aliases: same result, warn once, typo and inherited names refused, never listed (#652); manage_tags alias: entity rule, read-only, MCP_TOOLS (#705) | 15 |
 | `tool_name_case.test.js` | Tool names are lower snake_case; camelCase, unprefixed and double-underscore fixtures fail (#652) | 4 |
 | `tool_output_schema.test.js` | outputSchema and structuredContent for two tools: framing, verdict, log outcome, SDK parse, both transports (#642) | 23 |
 | `rules_update_schedules_schema.test.js` | Schema rejections for `rules_update`, `schedules_create`, `schedules_update` (#486); range amounts and `amountOp` refusals (#527); recur `patterns` and strictness (#478) | 90+ |
@@ -1223,16 +1227,22 @@ This project follows a comprehensive testing strategy with multiple levels, from
 | `adapter_drain_listing_budget_switch.test.js` | #799: a budget load inside a write drain drops the per-drain listing cache. Real precondition with `downloadBudget` stubbed (not the skip flag): A then B in one drain each guard reads its own budget (two listing reads, writes land in their own budgets); an id valid only in A is refused for B; two same-budget operations still share one read (#378); after a failed load of B the next operation for A reads its listing again (a re-read is what is observed; the reload of A would drop the cache too), and the `!isApiInitialized()` re-init branch drops the cache | 17 |
 | `adapter_write_abandoned_after_timeout.test.js` | #800: a queued write that lost the `ACTUAL_OP_TIMEOUT_MS` race performs no raw write when its awaited pre-read resolves late. Stubbed api, `ACTUAL_OP_TIMEOUT_MS=300`: `createSchedule`, `updateSchedule`, `deleteSchedule`, `updatePayee`, the sibling entry in one drain (it writes, the abandoned one does not), `withActualApiWrite`, the in-bound positives, the concurrency limiter running a queued write under its own operation's token in both directions, an operation whose first write finished late having its follow-up writes refused too (option A: every raw write of an abandoned operation is refused; the known half-written state is pinned for `createSchedule` and `createCategoryGroup`), and an inverted drift guard that reads `actual-adapter.ts` and fails when any binding not starting with `get` (or on the read allowlist) is not wrapped by `guarded()`. |
 | `bank_sync_timeout.test.js` | #619: bank sync is bounded by `ACTUAL_BANK_SYNC_TIMEOUT_MS`, not the general bound. Stubbed api, `ACTUAL_OP_TIMEOUT_MS=300` and `ACTUAL_BANK_SYNC_TIMEOUT_MS=1500`: a 700 ms provider call resolves (pooled and fallback path), a never-settling one rejects at 1500 ms naming the bank sync variable with the pooled connection dropped and no `api.sync()`, and another `withActualApiWrite` call still times out at the general bound. A queued write waiting behind a 700 ms sync is rejected at the 300 ms general bound as never run, with its raw write never called, while one behind a 100 ms sync runs. The third write of a batch whose first two take 200 ms each still runs (the bound is disarmed once the batch has the lock). Parse and clamp of the variable. |
+| `write_queue_sync_confirmation.test.js` | #908: a queued write is answered after the batch `api.sync()`; a failed sync gives a successful reply plus the fixed warning on the per-call store (two stores, mixed-budget outgoing sync, pool teardown that never ends, a fatal throw in the loop, a legacy teardown throw); an operation that fails keeps its own error | 31 |
+| `write_queue_budget_switch.test.js` | #909: a queued write is refused with `ConflictRefusal` (fixed text, nothing written, pool connection and shutdown count untouched) when the session's resolved budget changed between enqueue and dispatch: own switch, stdio-shaped session, explicit switch from the default, a sibling's lock-free no-op switch through the shared discovery preference (before the drain and while the drain loads the budget), a dispatch-time resolver throw failing only its own write; a write issued behind an in-flight switch (fast and slow path) lands on the new budget, and is refused when that switch fails; importBudget is not refused by a pipelined switch; a #189 restore, a no-switch write, a non-discovery sibling switch (restricted and unrestricted) and a call with no session id run as before; an ended session still reports session-ended | 51 |
+| `write_queue_budget_switch_no_default.test.js` | #909: with no default budget configured (own process), a write whose enqueue-time budget is unresolved is refused when a pipelined switch gives the session a budget | 3 |
+| `write_queue_budget_switch_pending.test.js` | #909: a write behind a stuck switch is rejected at `ACTUAL_OP_TIMEOUT_MS` and never runs after the switch settles; with a finite allow-list and no default, a write behind a switch is checked against the switch target; the final check refuses when the loaded file is not the pinned budget although the selection matches again | 9 |
 | `adapter_write_pool_cooperation.test.js` | Write path uses the pool branch when a pooled session is in context: `writeConnectionReuses` increments; legacy branch otherwise; `api.sync()` runs in both branches (#158) | 7 |
 | `budget_acl_parse.test.js` | #551: an invalid `AUTH_BUDGET_ACL` refuses startup instead of silently opening every budget. Parser rows by value (invalid JSON, whitespace, array, scalar, null, non-array entry, non-string or empty element; `{}`, email, `sub`, `group:` and `["*"]` accepted; null-prototype map keeps `__proto__` as a key); error-text contract leak rows (no key, value, `cause` or JSON.parse echo in the thrown message, the safeParse issue, the child's stderr or the runtime log); layer 1 `configSchema.safeParse` refusal on path `AUTH_BUDGET_ACL` under OIDC, `AUTH_PROVIDER=none` and `AUTH_BUDGET_ACL_SOURCE=actual`, with unset, `''`, `{}`, `{"a":[]}` and a valid map as witnesses; layer 2 child process importing `dist/src/config.js` with an explicit env exits non-zero naming the variable on stderr with empty stdout; runtime deny state via `_setRawAclForTests` (matching, non-matching and unauthenticated principals all `[]`, `access denied` logged once, `_resetAclForTests` restores `['*']`); `constructor` and `toString` principals get `[]` without throwing | 58 |
 | `budget_acl_enforcement.test.js` | Per-session active budget + ACL: stdio short-circuit; OIDC defence-in-depth refusal on missing allowedBudgets; allow on ACL match; warn-level structured denial log; `switchBudget` requires session, exact match only, releases pool entry before mutating session map (#156) | 15 |
 | `workflow_release_guards.test.js` | Structural invariants of `dependency-update.yml` (#261): App-token-authenticated checkouts with credential persistence explicitly pinned on (#262: any `persist-credentials: false` spelling, or reliance on the upstream default, fails), no token-in-URL auth, lockfile resync inside the bump step, explicit sync control flow, Release gated behind the ci-cd watch guard, computed tool count; the behavioral lock-agreement check (package-lock.json version fields match package.json) that catches a stale-lock bump from any lane; and the #266 absence guard keeping the retired second auto-release lane retired (file gone, no tracked reference to its identifier under .claude/ or .github/, and no workflow_run trigger in any workflow) | 19 + 13 negative |
-| `workflow_secret_environment.test.js` | #694: credential scoping across `ci-cd.yml` and `dependency-update.yml`, parsed with `yaml`. A job referencing `secrets.APP_PRIVATE_KEY` or requesting `id-token: write` (job or workflow level) declares environment `release`; one referencing `secrets.DOCKERHUB_TOKEN` declares `docker` (string or `{name}` form, never an expression); secrets are found in both `secrets.X` and `secrets['X']` form, and a whole-context read such as `toJSON(secrets)` is refused; any other secret must be on the repository-wide allowlist (`GITHUB_TOKEN`, `APP_ID`, `DOCKERHUB_USER`); a gated job never puts an expression that reads a dispatch input (any form, wrapped or not) into a `run:` or github-script `script:` (an `if:` may read inputs). Asserts the exact six gated jobs and the exact refusal messages, then RUNS the committed `docker_tag_suffix` block under bash: empty adds no tag, a valid or 64-character suffix adds one tag per registry, and injection, whitespace, newline and 65-character values exit 1 with the exact error | 9 + 21 negative |
-| `report_train_failure.test.js` | #325: the release-train failure notifier. Exercises the four pure decision functions of `scripts/report-train-failure.mjs` without network: outcome classification (the `TRAIN_OUTCOME` enum corroborated against the jobs API, unset and unrecognised failing toward notifying, an unattributed job cancel treated as a failure), full-semver validation gating the issue body sink rather than the notification, body construction from named fields only, and the total tracker state machine (open / update counter / converge duplicates / close / never reopen). Plus source-level invariants for the I/O layer: on-demand label creation, label-scoped close, no log endpoint is ever fetched, and the asymmetric error policy. Includes regression cases for four defects found in code review: a cancelled sibling job being attributed to the train, the reporter corroborating against its own job, a human triage note in the issue body being parsed as machine state, and `$` expansion corrupting the counter block. A second review pass added regressions for a sibling job with a failed step inverting a green train, a stale train-job name yielding no corroboration rather than wrong corroboration, and an unreadable version erasing a known-good one | 46 |
+| `workflow_secret_environment.test.js` | #694: credential scoping across `ci-cd.yml` and `dependency-update.yml`, parsed with `yaml`. A job referencing `secrets.APP_PRIVATE_KEY` or requesting `id-token: write` (job or workflow level) declares environment `release`; one referencing `secrets.DOCKERHUB_TOKEN` declares `docker` (string or `{name}` form, never an expression); secrets are found in both `secrets.X` and `secrets['X']` form, and a whole-context read such as `toJSON(secrets)` is refused; any other secret must be on the repository-wide allowlist (`GITHUB_TOKEN`, `APP_ID`, `DOCKERHUB_USER`); a gated job never puts an expression that reads a dispatch input (any form, wrapped or not) into a `run:` or github-script `script:` (an `if:` may read inputs). Asserts the exact six gated jobs and the exact refusal messages, then RUNS the committed `docker_tag_suffix` block under bash: empty adds no tag, a valid or 64-character suffix adds one tag per registry, and injection, whitespace, newline and 65-character values exit 1 with the exact error. #863: `checkTrustSplit` on `dependency-update.yml`: a job that calls a package manager holds no write scope (inherited ones included), reads no credential and keeps no checkout credential on disk; the job that mints the App token runs no npm, npx, node, `setup-node` or cache; values from another job or step reach the shell through `env:`; the bundle is downloaded outside the checkout; the verifier runs before any push. An npm call hidden inside a script or an action is not seen. #893: `checkPublishInstall` on `ci-cd.yml`: a job requesting `id-token: write` runs only the listed npm commands (the install with `--ignore-scripts`) and restores no package cache, and the `test` job holds `contents: read` only | 16 + 62 negative |
+| `workflow_permissions.test.js` | #864: pins which `ci-cd.yml` jobs hold a `GITHUB_TOKEN` write scope: workflow level is `contents: read` only and the (job, scope) write pairs equal an allowlist exactly; seven in-memory negatives. A regression guard, not an enforcement boundary |
+| `verify_release_handoff.test.js` | #863: runs `scripts/verify-release-handoff.sh` against bundles built in throwaway repositories. A patch and a minor update are accepted; each tampered bundle (extra path, edit undone later, new file, symlink, mode change, merge commit, tag named `origin/main`, foreign commit message, `package.json` script, wrong API range, text added to the README or a doc, another digit in a README link, hidden text after a NUL in a message, a lockfile host, hash, key, `name`, `version`, `inBundle`, `hasShrinkwrap` or dependency range that npm would install from elsewhere, a lockfile field nobody listed, a changed root entry, an install script or lockfile host that the second commit undoes, version jump, `VERSION` mismatch, moved `main`) exits 1 with its exact message and leaves no ref behind | 3 + 78 negative |
+| `report_train_failure.test.js` | #325: the release-train failure notifier. Exercises the four pure decision functions of `scripts/report-train-failure.mjs` without network: outcome classification (the `TRAIN_OUTCOME` enum corroborated against the jobs API, unset and unrecognised failing toward notifying, an unattributed job cancel treated as a failure), full-semver validation gating the issue body sink rather than the notification, body construction from named fields only, and the total tracker state machine (open / update counter / converge duplicates / close / never reopen). Plus source-level invariants for the I/O layer: on-demand label creation, label-scoped close, no log endpoint is ever fetched, and the asymmetric error policy. Includes regression cases for four defects found in code review: a cancelled sibling job being attributed to the train, the reporter corroborating against its own job, a human triage note in the issue body being parsed as machine state, and `$` expansion corrupting the counter block. A second review pass added regressions for a sibling job with a failed step inverting a green train, a stale train-job name yielding no corroboration rather than wrong corroboration, and an unreadable version erasing a known-good one. #863 adds the two-job train: an update built but not released is `release_job_<result>`, a quiet night with the release job skipped stays silent | 61 |
 | `bot_target_branch.test.js` | #265: every dependabot update block carries target-branch develop and the inert renovate config's baseBranches includes develop with the activation warning; a bot PR against fast-forward-only main is structurally unmergeable | 2 + 2 negative |
 
 **Coverage:**
-- ✅ All 89 tools: stub invocation + response-shape assertion
+- ✅ All 100 tools: stub invocation + response-shape assertion
 - ✅ Schema parse rejection for empty/invalid inputs (11+ tools, 60+ cases)
 - ✅ Runtime guard rejection: `amount ≤ 0`, `fromId === toId` in `budgets_transfer`
 - ✅ Schema correctness: parse errors with provided examples surface as test failures
@@ -1265,7 +1275,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
 | Test | Success Case | Error Case |
 |------|-------------|------------|
 | Initialize | ✅ Valid protocol version | ❌ Unsupported version |
-| List Tools | ✅ Returns 89 tools | ❌ Timeout |
+| List Tools | ✅ Returns 100 tools | ❌ Timeout |
 | Call Tool | ✅ Executes tool | ❌ Unknown tool (-32602) |
 | Session Persistence | ✅ Same session across calls | ❌ Session expired |
 | Health Check | ✅ Status: ok | ❌ Status: not-initialized |
@@ -1294,7 +1304,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
 - ✅ Docker build correctness
 - ✅ Container networking
 - ✅ Real Actual Budget integration
-- ✅ **ALL 89 tools execution (100% coverage)**
+- ✅ **ALL 100 tools execution (100% coverage)**
 - ✅ Session management (including `actual_session_close`)
 - ✅ Error handling (15+ error scenarios)
 - ✅ Regression tests (strict validation, large batches, edge cases)
@@ -1305,7 +1315,7 @@ This project follows a comprehensive testing strategy with multiple levels, from
 |---|-----------|-----------------|-----------------|
 | 1 | Initialize MCP session | ✅ Session created | ❌ Auth failure, timeout |
 | 2 | Verify services healthy | ✅ Status: ok | ❌ Not initialized, Actual unreachable |
-| 3 | List all tools | ✅ 89 tools returned | ❌ Timeout, server error |
+| 3 | List all tools | ✅ 100 tools returned | ❌ Timeout, server error |
 | 4 | Execute actual_server_info | ✅ Server version returned | ❌ Connection refused |
 | 5 | List accounts | ✅ Account array returned | ❌ Database error |
 | 6 | Create test account | ✅ Account ID returned | ❌ Duplicate name, validation error |
@@ -1317,10 +1327,10 @@ This project follows a comprehensive testing strategy with multiple levels, from
 
 **Comprehensive All-Tools Tests (docker-all-tools.e2e.spec.ts - 80+ tests, ~120s):**
 
-The authoritative per-domain breakdown lives in `tests/e2e/docker-all-tools.e2e.spec.ts` (describe block `Docker E2E - ALL 89 TOOLS`): it exercises all 89 tools plus error scenarios. The per-category counts are not duplicated here, because a hand-maintained copy drifts.
+The authoritative per-domain breakdown lives in `tests/e2e/docker-all-tools.e2e.spec.ts` (describe block `Docker E2E - ALL 100 TOOLS`): it exercises all 100 tools plus error scenarios. The per-category counts are not duplicated here, because a hand-maintained copy drifts.
 
 **Success Criteria:**
-- All 89 tools execute successfully
+- All 100 tools execute successfully
 - Error scenarios handled gracefully
 - Docker containers healthy
 - No data corruption
@@ -1362,7 +1372,7 @@ The authoritative per-domain breakdown lives in `tests/e2e/docker-all-tools.e2e.
 
 ### Level 6: Manual Integration Tests 🧪 (Comprehensive: ~60s)
 
-**Purpose:** Test all 89 tools with real Actual Budget data  
+**Purpose:** Test all 100 tools with real Actual Budget data  
 **Location:** `tests/manual/index.js` (entry point), `tests/manual/tests/` (16 domain modules)  
 **Command:** `npm run test:integration:full`
 
@@ -1400,7 +1410,7 @@ The authoritative per-domain breakdown lives in `tests/e2e/docker-all-tools.e2e.
 - ❌ Delete non-existent account
 - ❌ Reopen already-open account
 
-#### FULL Level (89 tools, 100% coverage)
+#### FULL Level (100 tools, 100% coverage)
 
 **Account Tools (7):**
 - ✅ All NORMAL account tests
@@ -1481,7 +1491,7 @@ The authoritative per-domain breakdown lives in `tests/e2e/docker-all-tools.e2e.
 - ❌ Close invalid session ID
 
 **Success Criteria:**
-- All 89 tools execute successfully
+- All 100 tools execute successfully
 - Error scenarios handled gracefully
 - Test data cleaned up properly
 - No data corruption
@@ -1534,7 +1544,7 @@ npm run test:all                 # All automated tests (90s)
 
 **Pre-Release (Manual):**
 ```bash
-# Full manual integration test with all 89 tools
+# Full manual integration test with all 100 tools
 npm run test:integration:full
 
 # Cleanup only (remove leftover MCP-* test data)
@@ -1548,11 +1558,11 @@ npm run test:integration:cleanup
 | Test Level | Current Coverage | Target Coverage | Priority |
 |------------|-----------------|-----------------|----------|
 | **Level 1:** Adapter Smoke | 100% (adapter infra) | 100% | ✅ Maintain |
-| **Level 2:** Unit Tests | 89/89 tools (stub), 23 schema assertions | Maintain + grow | ✅ Good |
-| **Level 3:** Live Integration | 89/89 tools called | 89/89 | ✅ Maintain |
+| **Level 2:** Unit Tests | 100/100 tools (stub), 23 schema assertions | Maintain + grow | ✅ Good |
+| **Level 3:** Live Integration | 100/100 tools called | 100/100 | ✅ Maintain |
 | **Level 4:** Protocol E2E | 100% (MCP compliance) | 100% | ✅ Maintain |
 | **Level 5:** Docker E2E | **68/70 tools** (100% named; 2 excluded for single-budget CI) | 100% | ✅ Maintain |
-| **Level 6:** Manual Full | 100% (89/89 tools) | 100% | ✅ Maintain |
+| **Level 6:** Manual Full | 100% (100/100 tools) | 100% | ✅ Maintain |
 | **Error Scenarios** | ~70% | 90% | 🟡 Medium |
 
 ---
@@ -1561,7 +1571,7 @@ npm run test:integration:cleanup
 
 **High Priority:**
 1. ✅ **Completed:** Docker E2E tests with 68/70 tools named (2 excluded: `budgets_list_available`, `budgets_switch` due to single-budget CI constraint)
-2. ✅ **Completed:** Unit test suite (~52 files), 89-tool smoke, 23 negative-path assertions
+2. ✅ **Completed:** Unit test suite (~52 files), 100-tool smoke, 23 negative-path assertions
 3. ✅ **Completed:** All 6 delete tools promoted to named E2E tests with list-absence assertions; `afterAll` is now fallback-only
 4. ✅ **Completed:** Shared `tests/shared/mcp-protocol.js` utility (MCP envelope parsing, reused across E2E and integration tests)
 5. ⏳ **TODO:** Add business logic error tests (duplicate accounts, insufficient funds)

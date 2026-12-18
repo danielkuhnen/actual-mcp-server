@@ -73,7 +73,7 @@ npm run test:integration:full
 npm run test:integration:cleanup
 ```
 
-The modules call the compact tools, so a direct `npm run test:integration:*` run against a server on the default surface (compact since #680: 15 tools; `all` publishes 100, `legacy` 85) must set `EXPECTED_TOOL_COUNT`.
+The modules call the compact tools, so a direct `npm run test:integration:*` run against a server on the default surface (compact since #680: 15 tools) must set `EXPECTED_TOOL_COUNT`. For `legacy` and `all`, take the number from the `[TOOLSETS] Publishing N of M` line the server logs at startup.
 
 ### Direct invocation
 
@@ -100,7 +100,7 @@ node tests/manual/index.js [MCP_URL] [TOKEN] [LEVEL] [CLEANUP]
 | `MCP_AUTH_TOKEN` | Bearer token |
 | `MCP_TEST_LEVEL` | Test level |
 | `ACTUAL_SERVER_URL` | Shown in cleanup prompt (default `http://localhost:5006`) |
-| `EXPECTED_TOOL_COUNT` | Expected registered tool count (default `89`) |
+| `EXPECTED_TOOL_COUNT` | Expected registered tool count (default `100`) |
 | `MCP_TEST_BANK_SYNC` | Enable bank sync tests (default `false`, set to `true` to enable) |
 
 Variables are loaded from the project root `.env` automatically.

@@ -54,6 +54,17 @@ export const TOOL_TITLES: Readonly<Record<string, string>> = {
   actual_category_groups_create: 'Create category group',
   actual_category_groups_delete: 'Delete category group',
   actual_category_groups_get: 'List category groups',
+  actual_dashboard_pages_list: 'List dashboard pages',
+  actual_dashboard_widgets_list: 'List dashboard widgets',
+  actual_dashboard_pages_create: 'Create dashboard page',
+  actual_dashboard_pages_rename: 'Rename dashboard page',
+  actual_dashboard_pages_delete: 'Delete dashboard page',
+  actual_dashboard_pages_reset: 'Reset dashboard page',
+  actual_dashboard_widgets_add: 'Add dashboard widget',
+  actual_dashboard_widgets_update: 'Update dashboard widget',
+  actual_dashboard_widgets_remove: 'Remove dashboard widget',
+  actual_dashboard_widgets_copy: 'Copy dashboard widget',
+  actual_dashboard_layout_update: 'Update dashboard layout',
   actual_category_groups_update: 'Update category group',
   actual_entities_search: 'Search entities by name',
   actual_get_context: 'Get budget context',
@@ -119,14 +130,15 @@ export const TOOL_TITLES: Readonly<Record<string, string>> = {
   manage_transactions: 'Manage transactions',
   // Compact tools (#676).
   manage_accounts: 'Manage accounts and groups',
-  manage_categories: 'Manage categories and groups',
+  manage_categories: 'Manage categories, groups and tags',
   manage_payees: 'Manage payees',
-  manage_tags: 'Manage tags',
   manage_rules: 'Manage rules',
   manage_schedules: 'Manage schedules',
   // Compact tools (#678).
   manage_budget_months: 'Manage budget months',
   manage_budget_files: 'Manage budget files',
+  // Compact tool (#707).
+  manage_dashboards: 'Manage dashboards',
 };
 
 /** The display title for a tool, or undefined when it has none (the builder then omits it). */

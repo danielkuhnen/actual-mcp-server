@@ -1,7 +1,11 @@
 import type { components } from '../../generated/actual-client/types.js';
 import { subtransactionsSum } from './schemas/common.js';
+import { DEFAULT_WIDTH, defaultHeight, metaProblem } from './schemas/dashboards.js';
+
+type LayoutEntry = { widget_id: string; x: number; y: number; width: number; height: number };
 
 import { AsyncLocalStorage } from 'async_hooks';
+import { randomUUID } from 'node:crypto';
 import api from '@actual-app/api';
 
 // @actual-app/api is a CJS package (no "type" field). In NodeNext/ESM context TypeScript
@@ -58,6 +62,17 @@ const {
   updateSchedule: rawUpdateScheduleUnguarded,
   deleteSchedule: rawDeleteScheduleUnguarded,
   getTags: rawGetTags,
+  getDashboardPages: rawGetDashboardPages,
+  getDashboardWidgets: rawGetDashboardWidgets,
+  createDashboardPage: rawCreateDashboardPageUnguarded,
+  renameDashboardPage: rawRenameDashboardPageUnguarded,
+  deleteDashboardPage: rawDeleteDashboardPageUnguarded,
+  resetDashboard: rawResetDashboardUnguarded,
+  addDashboardWidget: rawAddDashboardWidgetUnguarded,
+  updateDashboardWidget: rawUpdateDashboardWidgetUnguarded,
+  removeDashboardWidget: rawRemoveDashboardWidgetUnguarded,
+  copyDashboardWidget: rawCopyDashboardWidgetUnguarded,
+  updateDashboard: rawUpdateDashboardUnguarded,
   createTag: rawCreateTagUnguarded,
   updateTag: rawUpdateTagUnguarded,
   deleteTag: rawDeleteTagUnguarded,
@@ -129,6 +144,15 @@ const rawDeleteSchedule = guarded(rawDeleteScheduleUnguarded);
 const rawCreateTag = guarded(rawCreateTagUnguarded);
 const rawUpdateTag = guarded(rawUpdateTagUnguarded);
 const rawDeleteTag = guarded(rawDeleteTagUnguarded);
+const rawCreateDashboardPage = guarded(rawCreateDashboardPageUnguarded);
+const rawRenameDashboardPage = guarded(rawRenameDashboardPageUnguarded);
+const rawDeleteDashboardPage = guarded(rawDeleteDashboardPageUnguarded);
+const rawResetDashboard = guarded(rawResetDashboardUnguarded);
+const rawAddDashboardWidget = guarded(rawAddDashboardWidgetUnguarded);
+const rawUpdateDashboardWidget = guarded(rawUpdateDashboardWidgetUnguarded);
+const rawRemoveDashboardWidget = guarded(rawRemoveDashboardWidgetUnguarded);
+const rawCopyDashboardWidget = guarded(rawCopyDashboardWidgetUnguarded);
+const rawUpdateDashboard = guarded(rawUpdateDashboardUnguarded);
 const rawUpdateNote = guarded(rawUpdateNoteUnguarded);
 const rawImportBudget = guarded(rawImportBudgetUnguarded);
 const rawCreateAccountGroup = guarded(rawCreateAccountGroupUnguarded);
@@ -202,6 +226,25 @@ let isSessionLive: (sessionId: string) => boolean = () => true;
 /** #563: why a queued write whose session ended before it ran was refused. */
 const SESSION_ENDED_BEFORE_WRITE =
   'The session ended before this write ran, so it was not applied. Start a new session and retry.';
+
+/**
+ * #909: why a queued write was refused at dispatch because the session's resolved budget is no
+ * longer the one it was issued against. No tool name, so one text fits the compact and legacy
+ * surfaces. Carries no budget name, Sync ID or URL.
+ */
+const BUDGET_CHANGED_BEFORE_WRITE =
+  'The active budget changed after this write was issued and before it ran, so it was not applied. ' +
+  'Check which budget is active and re-issue the write if it is still wanted.';
+
+/**
+ * #909 (M1): the budget a session's in-flight switchBudget is moving it to. Set by switchBudget
+ * before its first await and cleared in its finally, so a failed switch leaves nothing behind.
+ * `settled` resolves (never rejects) when that switch is over. A write issued while a switch is in
+ * flight waits for it OUTSIDE any lock (queueWriteOperation holds none, and the switch may be
+ * waiting for the api lock, so waiting inside the drain would deadlock) and is then pinned to the
+ * target: it runs when the switch committed, and is refused at dispatch when the switch failed.
+ */
+const pendingSwitches = new Map<string, { target: { syncId: string; serverUrl: string }; settled: Promise<void> }>();
 
 export function setSessionLivenessCheck(check: (sessionId: string) => boolean): void {
   isSessionLive = check;
@@ -286,6 +329,31 @@ function activeBudgetRefusal(): Error {
 }
 
 function getActiveBudgetConfig(): BudgetConfig {
+  const { budget, restoredForSession } = resolveActiveBudgetInternal();
+  // #189 Phase 1: memoize the restored preference into the session slot so subsequent calls take
+  // the fast path. This is the ONLY side effect of resolution, and it is a lazy write, not a switch.
+  if (restoredForSession) setSessionBudget(restoredForSession, budget, false);
+  return budget;
+}
+
+/**
+ * #909: the budget the current (or the given) request context resolves to, with NO side effect:
+ * no api call, no lock, no load, no setSessionBudget, no preference write. The write queue records
+ * this at enqueue and compares it at dispatch, so a #189 restore (which resolves to the same budget
+ * on both sides) never counts as a change. Throws what getActiveBudgetConfig throws.
+ */
+function resolveActiveBudget(store?: RequestStore): BudgetConfig {
+  if (store && store !== requestContext.getStore()) {
+    return requestContext.run(store, () => resolveActiveBudgetInternal().budget);
+  }
+  return resolveActiveBudgetInternal().budget;
+}
+
+function sameBudget(a: { syncId: string; serverUrl: string }, b: { syncId: string; serverUrl: string }): boolean {
+  return a.syncId === b.syncId && a.serverUrl === b.serverUrl;
+}
+
+function resolveActiveBudgetInternal(): { budget: BudgetConfig; restoredForSession?: string } {
   // _resolveSessionId is declared below; function declarations hoist so this
   // call works at runtime. If we're not in any requestContext.run scope (stdio,
   // startup health checks), sessionId is undefined and we fall back to the
@@ -301,10 +369,10 @@ function getActiveBudgetConfig(): BudgetConfig {
         const selected = requestBudgets().find(entry => entry.syncId === key.syncId &&
           (key.configuredName === undefined || entry.name === key.configuredName));
         if (!selected) throw activeBudgetRefusal();
-        return selected;
+        return { budget: selected };
       }
       const found = budgetRegistry.get(key);
-      if (found) return found;
+      if (found) return { budget: found };
     }
   }
 
@@ -313,9 +381,9 @@ function getActiveBudgetConfig(): BudgetConfig {
     const preferred = pickAllowedPreferredBudget(
       getPreferredBudgetSyncId(store.principal), store.allowedBudgets, selectable,
     );
-    if (preferred) return preferred;
+    if (preferred) return { budget: preferred };
     const configured = selectable.find(isConfiguredBudget);
-    if (config.ACTUAL_BUDGET_SYNC_ID && configured) return configured;
+    if (config.ACTUAL_BUDGET_SYNC_ID && configured) return { budget: configured };
 
     // Count permitted files before removing encrypted or configured rows. Another
     // owner's share must not become the default just because it is the only usable file.
@@ -325,9 +393,9 @@ function getActiveBudgetConfig(): BudgetConfig {
     // Multiple names for one file still describe a single target. Aliases pointing at
     // different servers require an explicit selection even when the Sync ID matches.
     if (permitted.size === 1 && first && permitted.has(first.syncId) &&
-        selectable.every(entry => entry.syncId === first.syncId && entry.serverUrl === first.serverUrl)) return first;
+        selectable.every(entry => entry.syncId === first.syncId && entry.serverUrl === first.serverUrl)) return { budget: first };
     // The default sentinel preserves connection-free listing. The live ACL refuses its use.
-    return getDefaultBudget();
+    return { budget: getDefaultBudget() };
   }
 
   if (sessionId) {
@@ -341,10 +409,7 @@ function getActiveBudgetConfig(): BudgetConfig {
       store?.allowedBudgets,
       [...budgetRegistry.values()],
     );
-    if (restored) {
-      setSessionBudget(sessionId, restored, false);
-      return restored;
-    }
+    if (restored) return { budget: restored, restoredForSession: sessionId };
   }
   // #572: a restricted caller with no selection and no restorable preference starts
   // on its FIRST PERMITTED budget in registry order (the order the operator controls
@@ -359,9 +424,9 @@ function getActiveBudgetConfig(): BudgetConfig {
   const restricting = restrictingAllowList(store?.allowedBudgets);
   if (config.ACTUAL_BUDGET_SYNC_ID && restricting) {
     const permitted = values.find(b => restricting.includes(b.syncId));
-    if (permitted) return permitted;
+    if (permitted) return { budget: permitted };
   }
-  return getDefaultBudget();
+  return { budget: getDefaultBudget() };
 }
 
 /**
@@ -436,6 +501,18 @@ export function initialBudgetForSession(sessionId: string): BudgetConfig | undef
  * Cost in the common case is one string comparison; a single-budget deployment always resolves
  * the same syncId and downloads nothing. The multi-budget cost is real and is tracked as #391.
  */
+/**
+ * #908: set when the sync of the OUTGOING budget at a re-selection failed. Module state, safe
+ * because it is written only inside the api lock; the write drain clears it at its start and
+ * takes it after each re-selection, so a value left by withActualApiWrite cannot leak in.
+ */
+let outgoingSyncFailed = false;
+
+/** Fixed text, no upstream error (it can carry the server URL, #438). */
+const WRITE_UNCONFIRMED_WARNING =
+  'The change was applied, but the Actual server did not confirm it (sync failed). ' +
+  'Read it back before repeating this write; repeating it may apply it twice.';
+
 async function ensureLoadedBudgetMatchesSession(): Promise<void> {
   if (_skipApiInitForTests) return;
 
@@ -485,6 +562,7 @@ async function ensureLoadedBudgetMatchesSession(): Promise<void> {
     try {
       await withOpTimeout(() => (api as unknown as { sync: () => Promise<unknown> }).sync(), 'sync');
     } catch (syncErr) {
+      outgoingSyncFailed = true;   // #908
       logger.warn('[ADAPTER] could not sync the outgoing budget before re-selecting', {
         loadedSyncId: loaded,
         error: syncErr instanceof Error ? syncErr.message : String(syncErr),
@@ -1276,14 +1354,31 @@ interface WriteOperation<T> {
   // the #189 preference restore and `allowedBudgets` for the ACL. The drain re-enters this
   // context per operation so each op resolves ITS OWN budget.
   requestStore?: RequestStore;
+  // #909: the budget this write resolved to when it was issued (syncId and serverUrl, never raw
+  // selection state). `'unresolved'`: resolution threw at enqueue. `undefined`: no session id (CLI
+  // and startup callers have one fixed budget), so no check runs.
+  budgetAtEnqueue?: { syncId: string; serverUrl: string } | 'unresolved';
   // #378: entity listings this operation CANNOT change. Anything not named here is dropped
   // from the drain cache once the operation completes. The default (undefined) therefore
   // invalidates everything, which is the fail-safe direction: forgetting to annotate a new
   // write method costs one extra listing, while wrongly claiming preservation causes a false
   // not-found. Never invert this default.
   preservesListings?: readonly DrainListingKind[];
-  /** #389: set when the queue-wait bound rejected this entry before it ever started. */
+  /**
+   * #389: set when the queue-wait bound rejected this entry before it ever started. Such an entry
+   * is also settled; the drain loop reads this flag to skip it, and `settled` below covers every
+   * other settle site (#908), so the two are checked together wherever a settle is decided.
+   */
   settledEarly?: boolean;
+  // #908: a queued write is not answered when its operation ends but after the batch's api.sync().
+  // `held` means the operation succeeded and `heldResult` is its result; `unconfirmed` means the
+  // server may not have it (the trailing sync failed, or an outgoing sync at a budget switch did);
+  // `settled` means resolve or reject was already called, tracked explicitly rather than relying
+  // on promise idempotence.
+  held?: boolean;
+  heldResult?: unknown;
+  unconfirmed?: boolean;
+  settled?: boolean;
   // #407: an optional per-operation timeout override. Only a budget import sets it: an import is
   // legitimately long rather than stalled, and since #394 it is a TRACKED load that every other
   // session waits on, so abandoning it at the general bound stalls the process without making the
@@ -1596,6 +1691,27 @@ async function processWriteQueue() {
   // in the dispatch loop for why batchSessionId alone is not enough there.
   const batchSessionIds = [...new Set(batch.map((b) => b.sessionId).filter((x): x is string => !!x))];
   const usePoolBranch = !!batchSessionId && _hasPooledConnection(batchSessionId);
+
+  // #908: replies are held until the batch's api.sync() has settled. See the WriteOperation fields.
+  const rejectEntry = (entry: WriteOperation<any>, error: unknown) => {
+    if (entry.settled || entry.settledEarly) return;
+    entry.settled = true;
+    try { entry.reject(error); } catch (e) { logger.error('[WRITE QUEUE] Error rejecting operation:', e); }
+  };
+  const markHeldUnconfirmed = () => {
+    for (const entry of batch) if (entry.held && !entry.settled) entry.unconfirmed = true;
+  };
+  // Answers every held, unsettled entry with its result (plus the fixed warning when unconfirmed).
+  // Never rejects: the operation ran, and a rejection would invite a duplicate retry (option B of
+  // ADR 0010). Must not throw, so it can run first in the catch blocks and before pool teardown.
+  const releaseHeld = () => {
+    for (const entry of batch) {
+      if (!entry.held || entry.settled || entry.settledEarly) continue;
+      entry.settled = true;
+      if (entry.unconfirmed) entry.requestStore?.writeWarnings?.push(WRITE_UNCONFIRMED_WARNING);
+      try { entry.resolve(entry.heldResult); } catch (e) { logger.error('[WRITE QUEUE] Error resolving operation:', e); }
+    }
+  };
   logger.debug(
     `[WRITE QUEUE] Processing batch of ${batch.length} operations ` +
       `(sessionId=${batchSessionId ?? 'none'}, poolBranch=${usePoolBranch})`,
@@ -1626,6 +1742,7 @@ async function processWriteQueue() {
       // carry settledEarly and are skipped by the loop below.
       lockAcquired = true;
       if (lockWaitLimitMs > 0) clearStrandedBounds();
+      outgoingSyncFailed = false;   // #908: a value left by an earlier re-select is not this drain's
       try {
         if (usePoolBranch) {
           // Pool branch: api singleton already live for this session, no need
@@ -1683,7 +1800,7 @@ async function processWriteQueue() {
         // to introduce while removing another.
         let failedFast = 0;
         for (const entry of batch) {
-          const { operation, resolve, reject, preservesListings, requestStore, timeoutMs } = entry;
+          const { operation, preservesListings, requestStore, timeoutMs } = entry;
           // #389: this operation is STARTING, so its queue-wait bound no longer applies. Cleared
           // before any await, so the timer can never fire on an in-flight op.
           started.add(entry);
@@ -1708,7 +1825,7 @@ async function processWriteQueue() {
             // and its message matches TRANSIENT_ERROR_PATTERNS while describing something that is
             // not this operation's failure. `cause` keeps the real origin attached.
             failedFast++;
-            reject(new Error(
+            rejectEntry(entry, new Error(
               'This write was queued behind an operation whose budget load is still outstanding, ' +
               'so it was failed immediately rather than waiting for the same bound. Retry it.',
               { cause: stuckLoadError },
@@ -1723,9 +1840,38 @@ async function processWriteQueue() {
           // refusal: those mean the caller's input was wrong, and this one is not (gate round 2,
           // tool-author lens). The check is repeated just before the operation runs, below.
           if (entry.sessionId && !isSessionLive(entry.sessionId)) {
-            reject(new Error(SESSION_ENDED_BEFORE_WRITE));
+            rejectEntry(entry, new Error(SESSION_ENDED_BEFORE_WRITE));
             continue;
           }
+          // #909: FIRST budget check, after the liveness check on purpose (teardown releases the
+          // selection, so a budget check first would give an ended session this refusal instead of
+          // SESSION_ENDED_BEFORE_WRITE). It covers the debounce window without loading the new
+          // budget. A refusal here is outside the try, so it never reaches the pool-drop
+          // classification; _shouldDropPoolOnError is false for a typed refusal anyway
+          // (retry.ts isRetryableError excludes isPreflightRefusal), so the pool connection is kept
+          // and the batch-end api.sync() still runs. budgetChangedSinceEnqueue never throws.
+          // ConflictRefusal, not #563's plain Error: here the caller's own pipelined requests
+          // conflict, and a typed refusal is excluded from pool drop by type. This is write
+          // integrity, NOT the ACL boundary: switchBudget already enforces the allow-list.
+          // Known gap: a switch A to B to A inside the window is undetected and the write lands on
+          // A as issued. Switch locking: every budget-changing switchBudget branch commits AFTER its
+          // api lock is released (the fast path at withApiLock, the slow path through
+          // connectionPool.shutdownConnection), so a check inside the drain cannot rely on the lock
+          // to hold a switch off. Outside the _skipApiInitForTests fast path (which takes no lock at
+          // all), only switchBudget's no-op branch commits lock-free.
+          // Out of scope: the single-write path withActualApiWrite resolves the budget under the api
+          // lock with no debounce window. It is safe only because its lock acquisition carries an
+          // affinity hint while switchBudget's acquisitions are unhinted, which makes them barriers
+          // (apiLock.ts). A later hint on the switch would reopen the race there.
+          if (budgetChangedSinceEnqueue(entry)) {
+            logger.warn('[WRITE QUEUE] Write refused: the session budget changed after it was issued (#909)');
+            rejectEntry(entry, new ConflictRefusal(BUDGET_CHANGED_BEFORE_WRITE));
+            continue;
+          }
+          // #908 review: the loaded budget just before this operation runs. An operation that
+          // re-points the connection itself (a budget import closes the open file without a sync)
+          // displaces every write held so far, which the trailing sync then never covers.
+          let loadedBeforeOp: string | null | undefined;
           try {
             // #390 round 2: run each op in the context it was ENQUEUED in.
             //
@@ -1769,7 +1915,17 @@ async function processWriteQueue() {
                 stuckLoadError = waitErr instanceof Error ? waitErr : new Error(String(waitErr));
                 throw waitErr;
               }
-              await ensureLoadedBudgetMatchesSession();
+              try {
+                await ensureLoadedBudgetMatchesSession();
+              } finally {
+                // #908: read in a finally so a throwing load cannot skip it. A failed sync of the
+                // outgoing budget means every entry held so far may not be on the server: the
+                // trailing sync covers only the last budget.
+                if (outgoingSyncFailed) {
+                  outgoingSyncFailed = false;
+                  markHeldUnconfirmed();
+                }
+              }
               // #563 round 3: the check above ran before the awaits in this block. Holding the
               // api lock does not hold teardown off: with the pool disabled nothing in teardown
               // takes the lock, so the session can end (and its budget selection be released)
@@ -1780,6 +1936,12 @@ async function processWriteQueue() {
               // The error matches no pool-drop pattern, so the catch below only logs and rejects it.
               if (entry.sessionId && !isSessionLive(entry.sessionId)) {
                 throw new Error(SESSION_ENDED_BEFORE_WRITE);
+              }
+              // #909: authoritative check, after the load, with nothing awaited before runAbandonable.
+              // A switch can commit while this op waits on the load above (the lock-free no-op
+              // branch of switchBudget does not queue behind the drain). Accepted: one wasted load.
+              if (budgetChangedSinceEnqueue(entry) || loadedFileDiffersFromPin(entry)) {
+                throw new ConflictRefusal(BUDGET_CHANGED_BEFORE_WRITE);
               }
               // #407: an operation may carry its OWN bound. Only a budget import does today, and
               // it needs one: the import is legitimately long, and bounding it at the general
@@ -1795,9 +1957,12 @@ async function processWriteQueue() {
               // finds the entry fresh and returns without evicting.
               // #800: runAbandonable, not withOpTimeout: once this entry loses the race its callback
               // may still be awaiting a read, and must not write after the next entry has started.
+              loadedBeforeOp = getLoadedBudgetSyncId();
               return await runAbandonable(operation, 'operation', timeoutMs);
             });
-            resolve(result);
+            // #908: held, not resolved. releaseHeld answers it after the trailing sync.
+            entry.held = true;
+            entry.heldResult = result;
           } catch (error) {
             // Class and log-safe text only (#559): a refusal names the id the caller sent
             // (which can be a name, #388), and upstream text can quote the written values.
@@ -1805,8 +1970,18 @@ async function processWriteQueue() {
             // #419: remember an infrastructure-level failure so the batch-end
             // shutdown self-heals (see drainForceFullShutdown above).
             if (_shouldDropPoolOnError(error)) drainForceFullShutdown = true;
-            reject(error);
+            rejectEntry(entry, error);
           } finally {
+            // #908 review: the operation moved the loaded budget (resolved or threw), so the writes
+            // held before it are on a file the trailing sync will not see. Warn them, never this
+            // entry: its own budget is the one the trailing sync covers. A re-select by
+            // ensureLoadedBudgetMatchesSession happens before loadedBeforeOp is read, and has its
+            // own outgoing-sync check above.
+            if (loadedBeforeOp !== undefined && getLoadedBudgetSyncId() !== loadedBeforeOp) {
+              for (const other of batch) {
+                if (other !== entry && other.held && !other.settled) other.unconfirmed = true;
+              }
+            }
             // #378: drop everything this operation did not explicitly promise to leave alone,
             // and do it whether the op resolved OR THREW. A failed op may still have written
             // before failing, so a rejection is not evidence that nothing changed.
@@ -1869,6 +2044,11 @@ async function processWriteQueue() {
           logger.debug(`[WRITE QUEUE] Sync completed`);
         } catch (syncError) {
           logger.error('[WRITE QUEUE] Sync failed:', syncError);
+          // #908: the writes were applied locally but the server did not confirm them. Answer them
+          // NOW, before any pool teardown below: api.shutdown() is unbounded and would hold every
+          // reply of the batch.
+          markHeldUnconfirmed();
+          releaseHeld();
           // #419: a legacy-branch infrastructure-level sync failure self-heals
           // too, so the next stdio batch re-inits fresh rather than reusing a
           // singleton whose sync just failed.
@@ -1892,6 +2072,10 @@ async function processWriteQueue() {
           // Individual operation errors were already reported to callers
         }
 
+        // #908: sync succeeded (a failed one already released above): answer the held writes
+        // before any teardown, so a shutdown throw can never turn an applied write into an error.
+        releaseHeld();
+
         if (!usePoolBranch) {
           // Legacy branch only: actually shut the singleton down.
           // shutdownActualApi() itself short-circuits to sync-only if another
@@ -1902,15 +2086,14 @@ async function processWriteQueue() {
         }
         logger.debug(`[WRITE QUEUE] Batch completed successfully`);
       } catch (error) {
+        // #908: first statement, so nothing below can strand a held write. An entry whose
+        // operation ran is released with its result and the warning (the sync state is unknown),
+        // never rejected: a rejection would invite a duplicate retry.
+        markHeldUnconfirmed();
+        releaseHeld();
         logger.error('[WRITE QUEUE] Fatal error in write queue:', error);
         // Reject any operations that weren't processed
-        batch.forEach(({ reject }) => {
-          try {
-            reject(error);
-          } catch (e) {
-            logger.error('[WRITE QUEUE] Error rejecting operation:', e);
-          }
-        });
+        batch.forEach((entry) => rejectEntry(entry, error));
         // Pool branch: drop the pool entry if the error suggests infrastructure
         // corruption. Legacy branch: full shutdown.
         if (usePoolBranch) {
@@ -1956,13 +2139,10 @@ async function processWriteQueue() {
     // Reject the batch here instead. The operations never ran and nothing was written, so this
     // is the same contract queueWriteOperation's residency rejection uses.
     logger.error('[WRITE QUEUE] Could not acquire the api lock for this batch:', lockError);
-    batch.forEach(({ reject }) => {
-      try {
-        reject(lockError);
-      } catch (e) {
-        logger.error('[WRITE QUEUE] Error rejecting operation:', e);
-      }
-    });
+    // #908: an entry still held here ran; release it with the warning instead of rejecting it.
+    markHeldUnconfirmed();
+    releaseHeld();
+    batch.forEach((entry) => rejectEntry(entry, lockError));
   } finally {
     isProcessingWrites = false;
     // #278: ALWAYS re-drain a non-empty queue. The old `&& writeSessionTimeout === null`
@@ -1974,14 +2154,88 @@ async function processWriteQueue() {
   }
 }
 
+/**
+ * #909: has the budget this entry resolves to NOW changed since it was issued? Pure (no load, no
+ * lock). A throw while resolving counts as a change when the enqueue-time budget was concrete;
+ * with 'unresolved' it does not (the drain precondition raises its own refusal from that state),
+ * so nothing from the resolver can escape into the batch-level catch.
+ */
+function budgetChangedSinceEnqueue(entry: WriteOperation<any>): boolean {
+  const before = entry.budgetAtEnqueue;
+  if (before === undefined) return false;
+  let now: BudgetConfig;
+  try {
+    now = resolveActiveBudget(entry.requestStore ?? {});
+  } catch {
+    return before !== 'unresolved';
+  }
+  // 'unresolved' at enqueue and resolvable now: a pipelined switch moved the target.
+  return before === 'unresolved' || !sameBudget(before, now);
+}
+
+/**
+ * #909: the selection can match the pin while the FILE loaded is another one (the loader picked B
+ * after a sibling moved the shared preference, then a lock-free switch restored A while B loaded).
+ * Refuse when the loaded budget is not the pinned one. Only for a concrete pin, and only when a
+ * budget is recorded as loaded (tests that skip api init record none).
+ */
+function loadedFileDiffersFromPin(entry: WriteOperation<any>): boolean {
+  const pin = entry.budgetAtEnqueue;
+  if (!pin || pin === 'unresolved' || _skipApiInitForTests) return false;
+  const loaded = getLoadedBudgetSyncId();
+  return loaded !== null && loaded !== pin.syncId;
+}
+
 function queueWriteOperation<T>(
   operation: () => Promise<T>,
-  options?: { preservesListings?: readonly DrainListingKind[]; timeoutMs?: number },
+  options?: { preservesListings?: readonly DrainListingKind[]; timeoutMs?: number; budgetIndependent?: boolean },
 ): Promise<T> {
-  // ACL enforcement at the write-queue entry (#156). Failing here means the
-  // op is never enqueued and no upstream resource is touched.
-  _enforceBudgetAcl();
+  // #909 (M1): a switch of this session that is still in flight decides which budget this write
+  // was issued against. Wait for it here, holding no lock, then enqueue pinned to its target.
+  const pending = !options?.budgetIndependent ? pendingSwitches.get(_resolveSessionId() ?? '') : undefined;
+  if (!pending) {
+    // ACL enforcement at the write-queue entry (#156). Failing here means the
+    // op is never enqueued and no upstream resource is touched.
+    _enforceBudgetAcl();
+    return enqueueWrite(operation, options);
+  }
+  // The wait is bounded from the write's issue time by the knob that bounds a write that never
+  // starts (ACTUAL_OP_TIMEOUT_MS, <= 0 disabled), and on expiry the continuation below can no
+  // longer enqueue: a switch stuck behind a bank sync must not leave the write to run long after
+  // the client gave up. The expiry error is the residency one (no "timed out" substring, so it
+  // never drops a healthy pool connection): the operation never ran.
+  const limitMs = config.ACTUAL_OP_TIMEOUT_MS;
+  return new Promise<T>((resolve, reject) => {
+    let expired = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (Number.isFinite(limitMs) && limitMs > 0) {
+      timer = setTimeout(() => {
+        expired = true;
+        logger.error(`[WRITE QUEUE] Write waited ${limitMs}ms for a pending budget switch; rejecting it (#909)`);
+        reject(new Error(
+          `Write operation was not dispatched within ${limitMs}ms ` +
+          '(write-queue stall, ACTUAL_OP_TIMEOUT_MS). The operation never ran and no data was modified.',
+        ));
+      }, limitMs);
+      timer.unref?.();
+    }
+    pending.settled.then(() => {
+      if (expired) return;
+      if (timer) clearTimeout(timer);
+      // ACL against the budget the session is on once the switch has settled (its target when it
+      // committed). Checking before the switch would resolve the OLD selection, which can refuse
+      // a caller whose allow-list holds only the target. Still before queue insertion.
+      _enforceBudgetAcl();
+      return enqueueWrite(operation, options, pending.target).then(resolve, reject);
+    }).catch(reject);
+  });
+}
 
+function enqueueWrite<T>(
+  operation: () => Promise<T>,
+  options?: { preservesListings?: readonly DrainListingKind[]; timeoutMs?: number; budgetIndependent?: boolean },
+  pendingTarget?: { syncId: string; serverUrl: string },
+): Promise<T> {
   // Capture sessionId from AsyncLocalStorage at enqueue time. The setTimeout
   // below does NOT strip the ALS frame (that claim was here for a long time and is false:
   // ALS propagates through timers). What it does is inherit the context of whichever session
@@ -1990,12 +2244,32 @@ function queueWriteOperation<T>(
   // and #390 additionally re-enters the captured store per op. Without capturing, the pool-branch
   // decision in processWriteQueue would always miss. See #158.
   const sessionId = _resolveSessionId();
+  // #909: record the RESOLVED budget with the pure resolver, for restricted and unrestricted callers
+  // alike (never getActiveBudgetConfig, which memoizes a #189 restore). Comparing the resolved
+  // budget, not raw sessionBudgetState, is what makes a restore not count as a switch and what
+  // catches a redirect through the principal-wide preference in discovery mode.
+  // L1: an operation that does not depend on the active budget (importBudget) is never pinned.
+  // M1: a write issued behind an in-flight switch is pinned to that switch's target instead.
+  let budgetAtEnqueue: WriteOperation<T>['budgetAtEnqueue'];
+  if (sessionId && options?.budgetIndependent) {
+    budgetAtEnqueue = undefined;
+  } else if (sessionId && pendingTarget) {
+    budgetAtEnqueue = pendingTarget;
+  } else if (sessionId) {
+    try {
+      const resolved = resolveActiveBudget();
+      budgetAtEnqueue = { syncId: resolved.syncId, serverUrl: resolved.serverUrl };
+    } catch {
+      budgetAtEnqueue = 'unresolved';
+    }
+  }
   return new Promise((resolve, reject) => {
     const entry: WriteOperation<T> = {
       operation,
       resolve,
       reject,
       sessionId,
+      budgetAtEnqueue,
       requestStore: requestContext.getStore(),
       preservesListings: options?.preservesListings,
       timeoutMs: options?.timeoutMs,
@@ -5723,7 +5997,10 @@ export async function getBudgets(): Promise<unknown[]> {
  *     the stale pool entry would serve the new request against the old
  *     upstream.
  */
-export async function switchBudget(name: string): Promise<{ name: string; syncId: string; serverUrl: string }> {
+async function switchBudgetInner(
+  name: string,
+  markPending: (target: BudgetConfig) => void,
+): Promise<{ name: string; syncId: string; serverUrl: string }> {
   const store = requestContext.getStore();
   const sessionId = store?.sessionId;
   const allowedBudgets = store?.allowedBudgets;
@@ -5839,6 +6116,9 @@ export async function switchBudget(name: string): Promise<{ name: string; syncId
       throw notFound();
     }
   }
+
+  // #909 (M1): from here the switch is under way. Mark it before the first await below.
+  markPending(found);
 
   // #189 Phase 1: the principal's chosen budget is persisted at each commit
   // point below (paired with the sessionBudgetState write), NOT here, so a
@@ -5972,6 +6252,26 @@ export async function switchBudget(name: string): Promise<{ name: string; syncId
     `[ADAPTER] Active budget switched for session ${sessionId} to: "${budgetLogName(found)}" (${found.syncId}) on ${logSafeOrigin(found.serverUrl)}`,
   );
   return { name: found.name, syncId: found.syncId, serverUrl: shownServerUrl };
+}
+
+/** See switchBudgetInner. #909 (M1): publishes the in-flight target for the write queue. */
+export async function switchBudget(name: string): Promise<{ name: string; syncId: string; serverUrl: string }> {
+  const sessionId = requestContext.getStore()?.sessionId;
+  let settle!: () => void;
+  const mine = {
+    target: undefined as unknown as { syncId: string; serverUrl: string },
+    settled: new Promise<void>((resolve) => { settle = resolve; }),
+  };
+  try {
+    return await switchBudgetInner(name, (found) => {
+      if (!sessionId) return;
+      mine.target = { syncId: found.syncId, serverUrl: found.serverUrl };
+      pendingSwitches.set(sessionId, mine);
+    });
+  } finally {
+    if (sessionId && pendingSwitches.get(sessionId) === mine) pendingSwitches.delete(sessionId);
+    settle();
+  }
 }
 
 /**
@@ -6168,6 +6468,228 @@ export async function getTags(): Promise<any[]> {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return await withConcurrency(() => retry(() => rawGetTags() as Promise<any[]>, { retries: 2, backoffMs: 200 }));
   });
+}
+
+/** #706: `tombstone` is always false in a listing, so it is dropped; every other field is kept. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function shapeDashboardRow(row: any): any {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { tombstone: _tombstone, ...rest } = row;
+  return rest;
+}
+
+/** #706: the pages of the dashboard in display order (sort_order, then id). */
+export async function getDashboardPages(): Promise<any[]> {
+  return withActualApi(async () => {
+    observability.incrementToolCall('actual.dashboard_pages.get').catch(() => {});
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const pages = await withConcurrency(() => retry(() => rawGetDashboardPages() as Promise<any[]>, { retries: 2, backoffMs: 200 }));
+    return pages
+      .map(shapeDashboardRow)
+      .sort((a, b) => (a.sort_order - b.sort_order) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  });
+}
+
+/**
+ * #706: widgets of every page, or of one page. Upstream answers an unknown page id with [], which
+ * a model would read as "an empty page", so with a page id the pages are read first, in the SAME
+ * session with the raw call (never through getDashboardPages: that would nest sessions), and an
+ * unlisted id is refused.
+ */
+export async function getDashboardWidgets(pageId?: string): Promise<any[]> {
+  return withActualApi(async () => {
+    observability.incrementToolCall('actual.dashboard_widgets.get').catch(() => {});
+    if (pageId !== undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const pages = await withConcurrency(() => retry(() => rawGetDashboardPages() as Promise<any[]>, { retries: 2, backoffMs: 200 }));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      if (!pages.some((p: any) => p.id === pageId)) {
+        throw new NotFoundRefusal('Dashboard page', pageId, 'actual_dashboard_pages_list');
+      }
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const widgets = await withConcurrency(() => retry(() => rawGetDashboardWidgets(pageId) as Promise<any[]>, { retries: 2, backoffMs: 200 }));
+    return widgets.map(shapeDashboardRow);
+  });
+}
+
+/**
+ * #707: create a dashboard page and return its id. Upstream appends an empty page and accepts any
+ * name, a duplicate included. Not idempotent: a retry after a lost response would add a second page,
+ * so the raw call runs once (retries: 0), as the category create does.
+ */
+export async function createDashboardPage(name: string): Promise<string> {
+  observability.incrementToolCall('actual.dashboard_pages.create').catch(() => {});
+  return queueWriteOperation(async () => {
+    const raw = await withConcurrency(() => retry(() => rawCreateDashboardPage(name) as Promise<string | { id?: string }>, { retries: 0, backoffMs: 200, isRetryable: isRetryableError }));
+    return normalizeToId(raw);
+  }, { preservesListings: PRESERVES_ALL_ENTITY_LISTINGS });
+}
+
+/**
+ * #707: the shared guard of rename, delete and reset. Upstream accepts an unknown id without an
+ * error (a rename of one even creates a ghost page), so the id must be one of the listed pages.
+ * Reads with the raw call inside the caller's write cycle: going through getDashboardPages would
+ * nest a session. Returns the listed pages so delete can also count them.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function requireDashboardPage(pageId: string): Promise<any[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const pages = await withConcurrency(() => retry(() => rawGetDashboardPages() as Promise<any[]>, { retries: 2, backoffMs: 200 }));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  if (!pages.some((p: any) => p.id === pageId)) {
+    throw new NotFoundRefusal('Dashboard page', pageId, 'actual_dashboard_pages_list');
+  }
+  return pages;
+}
+
+export async function renameDashboardPage(pageId: string, name: string): Promise<void> {
+  observability.incrementToolCall('actual.dashboard_pages.rename').catch(() => {});
+  return queueWriteOperation(async () => {
+    await requireDashboardPage(pageId);
+    await withConcurrency(() => retry(() => rawRenameDashboardPage(pageId, name) as Promise<void>, { retries: 0, backoffMs: 200 }));
+  }, { preservesListings: PRESERVES_ALL_ENTITY_LISTINGS });
+}
+
+/** #707: upstream refuses the last page itself; the typed refusal comes first and says what to do instead. */
+export async function deleteDashboardPage(pageId: string): Promise<void> {
+  observability.incrementToolCall('actual.dashboard_pages.delete').catch(() => {});
+  return queueWriteOperation(async () => {
+    const pages = await requireDashboardPage(pageId);
+    if (pages.length === 1) {
+      throw new ConflictRefusal(`Dashboard page "${pageId}" is the only page and cannot be deleted. Create another page first, or use actual_dashboard_pages_reset to restore its default widgets.`);
+    }
+    await withConcurrency(() => retry(() => rawDeleteDashboardPage(pageId) as Promise<void>, { retries: 0, backoffMs: 200 }));
+  }, { preservesListings: PRESERVES_ALL_ENTITY_LISTINGS });
+}
+
+/** #707: replaces the page's widgets with the app's default ones. There is no undo. */
+export async function resetDashboardPage(pageId: string): Promise<void> {
+  observability.incrementToolCall('actual.dashboard_pages.reset').catch(() => {});
+  return queueWriteOperation(async () => {
+    await requireDashboardPage(pageId);
+    await withConcurrency(() => retry(() => rawResetDashboard(pageId) as Promise<void>, { retries: 0, backoffMs: 200 }));
+  }, { preservesListings: PRESERVES_ALL_ENTITY_LISTINGS });
+}
+
+/**
+ * #708: the shared guard of the widget writers. Upstream accepts an unknown widget id without an
+ * error: an update or a layout update then creates a ghost row, a remove does nothing. Reads the
+ * widgets of every page with the raw call inside the caller's write cycle (never through
+ * getDashboardWidgets: that opens a session of its own and a nested one stalls for 30 seconds).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function requireDashboardWidget(widgetId: string): Promise<any> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const widgets = await withConcurrency(() => retry(() => rawGetDashboardWidgets() as Promise<any[]>, { retries: 2, backoffMs: 200 }));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const found = widgets.find((w: any) => w.id === widgetId);
+  if (!found) throw new NotFoundRefusal('Dashboard widget', widgetId, 'actual_dashboard_widgets_list');
+  return found;
+}
+
+/**
+ * #708: a custom-report widget names a saved report by id, and upstream stores any id. No tool lists
+ * saved reports, so the refusal says where an id can be copied from. A raw query inside the caller's
+ * write cycle; the id is a UUID by now and is passed as a filter value.
+ */
+async function requireCustomReport(reportId: string): Promise<void> {
+  const { q } = (await import('@actual-app/api')) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const res = (await withConcurrency(() => retry(() => rawRunQuery(q('custom_reports').filter({ id: reportId }).select(['id'])) as Promise<{ data?: unknown[] }>, { retries: 2, backoffMs: 200 }))) as { data?: unknown[] };
+  if (!Array.isArray(res?.data) || res.data.length === 0) {
+    throw new NotFoundRefusal('Custom report', reportId, '', undefined, `Custom report "${reportId}" not found. Copy the id from an existing custom-report widget, or save the report in the app first.`);
+  }
+}
+
+/**
+ * #708: add a widget and return the id this call generated (upstream returns nothing and silently
+ * overwrites a widget whose id already exists, so a caller never supplies one). x and y are sent only
+ * as a pair: with both keys absent upstream places the widget at the end of the page, and a key set to
+ * undefined fails. Not idempotent, so the raw call runs once.
+ */
+export async function addDashboardWidget(input: { page_id: string; widget_type: string; meta?: Record<string, unknown> | null; x?: number; y?: number; width?: number; height?: number }): Promise<string> {
+  observability.incrementToolCall('actual.dashboard_widgets.add').catch(() => {});
+  const id = randomUUID();
+  return queueWriteOperation(async () => {
+    await requireDashboardPage(input.page_id);
+    const meta = input.meta ?? undefined;
+    if (input.widget_type === 'custom-report') await requireCustomReport((meta as { id: string }).id);
+    const widget: Record<string, unknown> = {
+      id,
+      dashboard_page_id: input.page_id,
+      type: input.widget_type,
+      width: input.width ?? DEFAULT_WIDTH,
+      height: input.height ?? defaultHeight(input.widget_type),
+    };
+    if (input.x !== undefined && input.y !== undefined) {
+      widget.x = input.x;
+      widget.y = input.y;
+    }
+    if (meta !== undefined) widget.meta = meta;
+    await withConcurrency(() => retry(() => rawAddDashboardWidget(widget) as Promise<void>, { retries: 0, backoffMs: 200 }));
+    return id;
+  }, { preservesListings: PRESERVES_ALL_ENTITY_LISTINGS });
+}
+
+/**
+ * #708: replace a widget's meta whole (null clears it). Upstream keeps every column it is not given,
+ * creates a ghost row for an unknown id and would let `type` and the page change, so the widget must
+ * exist and ONLY id and meta are sent. The meta rules are those of the widget's STORED type, from the
+ * same function add_widget's schema uses, so the two refuse the same input in the same words.
+ */
+export async function updateDashboardWidget(widgetId: string, meta: Record<string, unknown> | null): Promise<void> {
+  observability.incrementToolCall('actual.dashboard_widgets.update').catch(() => {});
+  return queueWriteOperation(async () => {
+    const widget = await requireDashboardWidget(widgetId);
+    const problem = metaProblem(widget.type, meta);
+    if (problem) throw new ConflictRefusal(problem);
+    if (widget.type === 'custom-report' && meta) await requireCustomReport(meta.id as string);
+    await withConcurrency(() => retry(() => rawUpdateDashboardWidget({ id: widgetId, meta }) as Promise<void>, { retries: 0, backoffMs: 200 }));
+  }, { preservesListings: PRESERVES_ALL_ENTITY_LISTINGS });
+}
+
+/** #708: upstream does nothing for an unknown id, so the widget must be listed. */
+export async function removeDashboardWidget(widgetId: string): Promise<void> {
+  observability.incrementToolCall('actual.dashboard_widgets.remove').catch(() => {});
+  return queueWriteOperation(async () => {
+    await requireDashboardWidget(widgetId);
+    await withConcurrency(() => retry(() => rawRemoveDashboardWidget(widgetId) as Promise<void>, { retries: 0, backoffMs: 200 }));
+  }, { preservesListings: PRESERVES_ALL_ENTITY_LISTINGS });
+}
+
+/**
+ * #708: copy a widget onto a page (its own allowed). Upstream throws for an unknown widget but does not
+ * look at the target page, so an unknown page leaves an orphan widget. It returns nothing and a retry
+ * could make a second copy, so the raw call runs once.
+ */
+export async function copyDashboardWidget(widgetId: string, targetPageId: string): Promise<void> {
+  observability.incrementToolCall('actual.dashboard_widgets.copy').catch(() => {});
+  return queueWriteOperation(async () => {
+    await requireDashboardWidget(widgetId);
+    await requireDashboardPage(targetPageId);
+    await withConcurrency(() => retry(() => rawCopyDashboardWidget(widgetId, targetPageId) as Promise<void>, { retries: 0, backoffMs: 200 }));
+  }, { preservesListings: PRESERVES_ALL_ENTITY_LISTINGS });
+}
+
+/**
+ * #708: move and resize widgets of one page. Every id must be a widget OF THAT PAGE (upstream would
+ * create a ghost row for an unknown id and move a widget of another page), checked before anything is
+ * written. Only id, x, y, width and height are sent, so type and meta cannot change.
+ */
+export async function updateDashboardLayout(pageId: string, layout: Array<LayoutEntry>): Promise<void> {
+  observability.incrementToolCall('actual.dashboard_layout.update').catch(() => {});
+  return queueWriteOperation(async () => {
+    await requireDashboardPage(pageId);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const onPage = await withConcurrency(() => retry(() => rawGetDashboardWidgets(pageId) as Promise<any[]>, { retries: 2, backoffMs: 200 }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ids = new Set(onPage.map((w: any) => w.id));
+    for (const entry of layout) {
+      if (!ids.has(entry.widget_id)) throw new NotFoundRefusal('Dashboard widget', entry.widget_id, 'actual_dashboard_widgets_list', `It is not on page ${pageId}. Nothing was written.`);
+    }
+    const rows = layout.map(({ widget_id, x, y, width, height }) => ({ id: widget_id, x, y, width, height }));
+    await withConcurrency(() => retry(() => rawUpdateDashboard(rows) as Promise<void>, { retries: 0, backoffMs: 200 }));
+  }, { preservesListings: PRESERVES_ALL_ENTITY_LISTINGS });
 }
 
 export async function createTag(tag: { tag: string; color?: string; description?: string }): Promise<string> {
@@ -6409,7 +6931,7 @@ export async function importBudget(
       return started;
     });
     return imported;
-  }, { timeoutMs: config.ACTUAL_IMPORT_TIMEOUT_MS });
+  }, { timeoutMs: config.ACTUAL_IMPORT_TIMEOUT_MS, budgetIndependent: true });
 
   // #349: an import CHANGES WHICH BUDGET IS LOADED, so the pool's record of it
   // must stop naming the old one.
@@ -6833,6 +7355,17 @@ export default {
   updateAccountGroup,
   deleteAccountGroup,
   getTags,
+  getDashboardPages,
+  getDashboardWidgets,
+  createDashboardPage,
+  renameDashboardPage,
+  deleteDashboardPage,
+  resetDashboardPage,
+  addDashboardWidget,
+  updateDashboardWidget,
+  removeDashboardWidget,
+  copyDashboardWidget,
+  updateDashboardLayout,
   createTag,
   updateTag,
   deleteTag,

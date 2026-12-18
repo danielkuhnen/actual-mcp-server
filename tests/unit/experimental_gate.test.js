@@ -208,7 +208,7 @@ await check('NEGATIVE: compact list_entities type category_automations with the 
   assert.strictEqual(err.setting, 'MCP_EXPERIMENTAL');
   assert.strictEqual(
     err.message,
-    'Tool "list_entities with type category_automations" is not available: that action belongs to the experimental feature "budget_automations", which this server does not enable (MCP_EXPERIMENTAL). Enabled actions: account, account_group, category, category_group, payee, tag, rule, schedule, note, budget_file.',
+    'Tool "list_entities with type category_automations" is not available: that action belongs to the experimental feature "budget_automations", which this server does not enable (MCP_EXPERIMENTAL). Enabled actions: account, account_group, category, category_group, payee, tag, rule, schedule, note, budget_file, dashboard_page, dashboard_widget.',
   );
 });
 
@@ -266,9 +266,25 @@ await check('NEGATIVE: getExperimentalFeatures() before initialize() fails close
 // legacy 127840 to 128096, compact 44861 to 44871, all 172700 to 172966.
 // #887 (matchCount and matchTotalAmount on the four limited searches) grows every surface on purpose:
 // legacy 128096 to 128417, compact 44871 to 44952, all 172966 to 173368.
-const DEFAULT_BYTES = { legacy: 128417, compact: 44952, all: 173368 };
-const DEFAULT_COUNT = { legacy: 85, compact: 15, all: 100 };
-const LIST_ENTITIES_DEFAULT_BYTES = 3900;
+// #888 (the query tools name raw_synced_data as a transactions field) grows every surface on purpose:
+// legacy 128417 to 128434, compact 44952 to 44969, all 173368 to 173402.
+// #895 (the query tools say raw_synced_data is large and only for troubleshooting bank sync) grows
+// every surface on purpose: legacy 128434 to 128521, compact 44969 to 45055, all 173402 to 173575.
+// #867 (date isbetween on the rule tools) grows every surface on purpose: legacy 128521 to 128825,
+// compact 45055 to 45087, all 173575 to 173911. The 26.12.0 budget range wording (#704) adds nine bytes to
+// actual_budgets_set_amount, so legacy 128834 and all 173920.
+// #705 (manage_tags merged into manage_categories) removes one compact tool: compact 45259 to 44410,
+// all 175565 to 174716. The legacy list is unchanged.
+// #707 (four dashboard page tools and manage_dashboards) grows the surfaces on purpose: legacy 130307 to 133971,
+// compact 44410 to 45567, all 174716 to 179537; counts legacy 91, compact 15, all 106.
+// #708 (five widget and layout tools, nine actions on manage_dashboards) grows them again: legacy 133971 to 141977,
+// compact 45567 to 47312, all 179537 to 189288; counts legacy 96, compact 15, all 111.
+// #907 (recurring leaves off-budget accounts out): legacy 141977 to 142083 (one sentence), compact 47312 to 47291
+// (the off-budget clause lost "Except in recurring,"), all 189288 to 189373; counts unchanged.
+// #907 review: legacy 142083 to 142136 and all 189373 to 189426 (the legacy accountIds text, +53 bytes); compact unchanged.
+const DEFAULT_BYTES = { legacy: 142136, compact: 47291, all: 189426 };
+const DEFAULT_COUNT = { legacy: 96, compact: 15, all: 111 };
+const LIST_ENTITIES_DEFAULT_BYTES = 4072;
 
 async function listEntries(surface, experimental) {
   await manager.initialize({ ...ALL, surface, ...(experimental ? { experimental } : {}) });
@@ -295,7 +311,7 @@ for (const surface of ['legacy', 'compact', 'all']) {
   });
 }
 
-await check('default configuration: the published list_entities entry is the same size as before (3,900 bytes)', async () => {
+await check('default configuration: the published list_entities entry is the same size as before (4,072 bytes)', async () => {
   const entries = await listEntries('compact');
   assert.strictEqual(bytes(entries.find((e) => e.name === 'list_entities')), LIST_ENTITIES_DEFAULT_BYTES);
 });
@@ -306,7 +322,7 @@ await check('with the feature on, the legacy list gains exactly the feature tool
   assert.ok(legacy.some((e) => e.name === GATED));
   const compact = await listEntries('compact', FEATURE);
   assert.strictEqual(compact.length, DEFAULT_COUNT.compact);
-  assert.ok(bytes(compact.find((e) => e.name === 'list_entities')) <= 3900, 'list_entities stays under the per-tool ceiling with the feature on');
+  assert.ok(bytes(compact.find((e) => e.name === 'list_entities')) <= 4090, 'list_entities stays under the per-tool ceiling with the feature on');
 });
 
 // ---- server_info ----

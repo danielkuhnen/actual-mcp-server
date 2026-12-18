@@ -142,7 +142,7 @@ lock, so checking permissions preserves any budget another session has open.
 
 ### Tool Definitions
 
-89 tools organized by category:
+100 tools organized by category:
 
 ```
 src/tools/
@@ -225,6 +225,17 @@ src/tools/
 ├── schedules_create.ts
 ├── schedules_update.ts
 ├── schedules_delete.ts
+├── dashboard_pages_list.ts             # Dashboard
+├── dashboard_widgets_list.ts
+├── dashboard_pages_create.ts
+├── dashboard_pages_rename.ts
+├── dashboard_pages_delete.ts
+├── dashboard_pages_reset.ts
+├── dashboard_widgets_add.ts
+├── dashboard_widgets_update.ts
+├── dashboard_widgets_remove.ts
+├── dashboard_widgets_copy.ts
+├── dashboard_layout_update.ts
 ├── tags_list.ts                        # Tags
 ├── tags_create.ts
 ├── tags_update.ts
@@ -362,7 +373,7 @@ actual-mcp-server/
 │   │   ├── setup.ts              # OIDC/JWKS factory (AUTH_PROVIDER=oidc)
 │   │   └── budget-acl.ts         # Per-user budget ACL (email/sub/group)
 │   │
-│   ├── tools/                    # MCP tool definitions (89 tools + index.ts)
+│   ├── tools/                    # MCP tool definitions (100 tools + index.ts)
 │   │   ├── server_info.ts        # Server info
 │   │   ├── session_*.ts          # Session management
 │   │   ├── accounts_*.ts         # Accounts
@@ -394,7 +405,7 @@ actual-mcp-server/
 │   ├── e2e/                      # End-to-end tests (Playwright)
 │   │   ├── mcp-client.playwright.spec.ts  # Protocol compliance tests
 │   │   ├── docker.e2e.spec.ts             # Docker smoke tests
-│   │   ├── docker-all-tools.e2e.spec.ts   # All-tools Docker E2E (~80 named tests, all 89 tools)
+│   │   ├── docker-all-tools.e2e.spec.ts   # All-tools Docker E2E (~80 named tests, all 100 tools)
 │   │   ├── run-docker-e2e.sh              # Docker test orchestrator
 │   │   └── (#366: the suites/ tree was removed. It never executed, and every doc that
 │   │        named it now points at docker-all-tools.e2e.spec.ts instead)
@@ -420,7 +431,7 @@ actual-mcp-server/
 ├── actual-data/                  # Budget data cache (gitignored)
 ├── logs/                         # Application logs (gitignored)
 │
-├── Dockerfile                    # Production container
+├── Dockerfile                    # Production container (stages: prod-deps, build, runtime)
 ├── docker-compose.yaml           # Docker Compose (dev/production profiles)
 ├── package.json                  # Dependencies and scripts
 ├── tsconfig.json                 # TypeScript configuration
@@ -456,7 +467,7 @@ actual-mcp-server/
 5. Tool Registry Initialization
    └─> src/actualToolsManager.ts loads all tools
    └─> Validates tool schemas
-   └─> Registers 89 tools (15 published on the default compact surface)
+   └─> Registers 100 tools (15 published on the default compact surface)
 
 6. MCP Connection Setup
    └─> Create ActualMCPConnection instance
@@ -727,6 +738,10 @@ DEFAULT_CONCURRENCY_LIMIT = 5   // max simultaneous API calls
 // Overflow requests are queued and drained FIFO
 // Configurable via ACTUAL_API_CONCURRENCY env var
 ```
+
+**Write queue replies (#908, ADR 0010).** Writes that go through `queueWriteOperation` are batched and run one after another inside one api lock. A write is answered only after the batch's trailing `api.sync()` has settled, not when its own operation ends. When that sync fails, the write still resolves with its result (it was applied locally) and the fixed warning text is pushed onto the per-call `writeWarnings` array in the request store; `executeToolCall` appends it once as a trailing `Warning: ` content item. A sync failure of the outgoing budget at a mid-batch budget switch flags the writes held at that point the same way. A write whose own operation failed still rejects with its own error.
+
+**Write queue budget pin (#909, ADR 0011).** `queueWriteOperation` records the budget the session resolves to (Sync ID and server URL, through the side-effect-free `resolveActiveBudget`) when a write is issued. `processWriteQueue` resolves it again under the entry's own request store, right after the session-liveness check and again after the budget load, and refuses the write with a `ConflictRefusal` (applied nowhere, pool connection kept, rest of the batch unaffected) when the two differ. A #189 preference restore resolves to the same budget on both sides, so it is not a change. The single-write path `withActualApiWrite` has no debounce window and is not covered.
 
 ---
 

@@ -64,6 +64,16 @@ const NON_IDEMPOTENT = [
   // already-removed record. This predates the #350 work and is pinned now because the
   // same review that added the line above noticed it was missing.
   'rawDeletePayee',
+  // #707: createDashboardPage appends a page each call, so a retry after a lost response would
+  // add a second one. deleteDashboardPage and resetDashboardPage act on a record a retry would not find
+  // or would redo (reset has no undo).
+  'rawCreateDashboardPage',
+  'rawDeleteDashboardPage',
+  'rawResetDashboard',
+  // #708: addDashboardWidget appends a widget per call and copyDashboardWidget a copy, so a retry after a
+  // lost response would duplicate it.
+  'rawAddDashboardWidget',
+  'rawCopyDashboardWidget',
 ];
 for (const fn of NON_IDEMPOTENT) {
   const m = src.match(new RegExp(`${fn}\\([^;]*?retries:\\s*(\\d)`));

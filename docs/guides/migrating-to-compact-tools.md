@@ -1,6 +1,6 @@
 # Migrating to the compact tools
 
-Since #680 the server publishes 15 compact tools by default instead of the 85 `actual_*` tools. A client, prompt or saved tool selection that names an `actual_*` tool gets a refusal until it is changed (or until you set `MCP_TOOL_SURFACE=legacy`).
+Since #680 the server publishes 15 compact tools by default instead of the `actual_*` tools. A client, prompt or saved tool selection that names an `actual_*` tool gets a refusal until it is changed (or until you set `MCP_TOOL_SURFACE=legacy`).
 
 ## What changed and why
 
@@ -92,9 +92,20 @@ On `manage_accounts` and `manage_categories`, `entity` is required for `create`,
 | `actual_entities_search` | `list_entities` (`type: "account"`), when `query` or `match_type` or `limit` is set<br>`list_entities` (`type: "category"`), when `query` or `match_type` or `limit` is set<br>`list_entities` (`type: "payee"`), when `query` or `match_type` or `limit` is set | `match_type` is sent as `matchType`; sets `type: "accounts"`<br>`match_type` is sent as `matchType`; sets `type: "categories"`<br>`match_type` is sent as `matchType`; sets `type: "payees"` |
 | `actual_server_get_version` | `get_context` (`topic: "version"`) | none |
 | `actual_tags_list` | `list_entities` (`type: "tag"`) | none |
-| `actual_tags_create` | `manage_tags` (`action: "create"`) | none |
-| `actual_tags_update` | `manage_tags` (`action: "update"`) | none |
-| `actual_tags_delete` | `manage_tags` (`action: "delete"`) | none |
+| `actual_dashboard_pages_list` | `list_entities` (`type: "dashboard_page"`) | none |
+| `actual_dashboard_widgets_list` | `list_entities` (`type: "dashboard_widget"`) | none |
+| `actual_dashboard_pages_create` | `manage_dashboards` (`action: "create_page"`) | none |
+| `actual_dashboard_pages_rename` | `manage_dashboards` (`action: "rename_page"`) | none |
+| `actual_dashboard_pages_delete` | `manage_dashboards` (`action: "delete_page"`) | none |
+| `actual_dashboard_pages_reset` | `manage_dashboards` (`action: "reset_page"`) | none |
+| `actual_dashboard_widgets_add` | `manage_dashboards` (`action: "add_widget"`) | none |
+| `actual_dashboard_widgets_update` | `manage_dashboards` (`action: "update_widget"`) | none |
+| `actual_dashboard_widgets_remove` | `manage_dashboards` (`action: "remove_widget"`) | none |
+| `actual_dashboard_widgets_copy` | `manage_dashboards` (`action: "copy_widget"`) | none |
+| `actual_dashboard_layout_update` | `manage_dashboards` (`action: "update_layout"`) | none |
+| `actual_tags_create` | `manage_categories` (`action: "create"`), when `entity: "tag"` | `entity` is not forwarded |
+| `actual_tags_update` | `manage_categories` (`action: "update"`), when `entity: "tag"` | `entity` is not forwarded |
+| `actual_tags_delete` | `manage_categories` (`action: "delete"`), when `entity: "tag"` | `entity` is not forwarded |
 | `actual_notes_get` | `list_entities` (`type: "note"`) | none |
 | `actual_notes_update` | `manage_accounts` (`action: "set_note"`)<br>`manage_categories` (`action: "set_note"`)<br>`manage_payees` (`action: "set_note"`)<br>`manage_budget_months` (`action: "set_note"`) | none<br>none<br>none<br>`month` becomes `id: "budget-<month>"`, so `month: "2026-11"` is sent as `id: "budget-2026-11"` |
 | `actual_categories_get_automations` | `list_entities` (`type: "category_automations"`) | `category_id` is sent as `categoryId` |
@@ -109,9 +120,9 @@ On `manage_accounts` and `manage_categories`, `entity` is required for `create`,
 
 ## The escape hatch: `MCP_TOOL_SURFACE=legacy`
 
-Setting `MCP_TOOL_SURFACE=legacy` brings back the 85 `actual_*` names unchanged. `all` publishes both lists and exists for test stacks only. Both values are temporary: #682 removes `legacy` and `all` together with the two session tools, and #682 must update this guide. Treat the escape hatch as time to migrate, not as a place to stay.
+Setting `MCP_TOOL_SURFACE=legacy` brings back the `actual_*` names unchanged. `all` publishes both lists and exists for test stacks only. Both values are temporary: #682 removes `legacy` and `all` together with the two session tools, and #682 must update this guide. Treat the escape hatch as time to migrate, not as a place to stay.
 
-What it costs: the 85-tool `tools/list` (the problem the compact surface fixes: Glama's tool-count scoring and the tool budget of chat clients such as Gemini and LibreChat), and the six prompts (#661 to #665 and #776) are hidden, because they name compact tools. The two session tools (`actual_session_list`, `actual_session_close`) exist only under `legacy` or `all`.
+What it costs: a `tools/list` with one tool per operation (the problem the compact surface fixes: Glama's tool-count scoring and the tool budget of chat clients such as Gemini and LibreChat), and the six prompts (#661 to #665 and #776) are hidden, because they name compact tools. The two session tools (`actual_session_list`, `actual_session_close`) exist only under `legacy` or `all`.
 
 The reverse trap: under the default surface a legacy name in `MCP_TOOLS` stops startup. The error names the tool and says to use a compact name or set `MCP_TOOL_SURFACE=legacy`. For example `MCP_TOOLS=actual_accounts_list` fails at start; `MCP_TOOLS=list_entities` works.
 

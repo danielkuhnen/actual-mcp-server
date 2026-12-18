@@ -50,9 +50,7 @@ concurrency:
 # Permissions
 # ============================================================================
 permissions:
-  contents: write
-  packages: write
-  security-events: write
+  contents: read
 
 # ============================================================================
 # Environment Variables
@@ -140,8 +138,8 @@ jobs:
     needs: version
     # Least privilege (#170): this job installs actionlint at runtime, so scope it
     # to read-only. Even if the download were compromised it cannot push to the
-    # repo or packages (the top-level permissions grant write; the publish jobs
-    # re-grant what they need).
+    # repo or packages (the top-level permissions are read-only since #864; the
+    # publish jobs grant what they need).
     permissions:
       contents: read
     steps:
@@ -371,6 +369,10 @@ jobs:
     timeout-minutes: 15
     needs: version
     if: ${{ github.event.inputs.skip_tests != 'true' }}
+    # Least privilege (#893): this job runs every dependency's install script and code.
+    # Pinned by tests/unit/workflow_secret_environment.test.js.
+    permissions:
+      contents: read
     steps:
       - name: 📥 Checkout repository
         uses: actions/checkout@v7
@@ -475,8 +477,8 @@ jobs:
     # first. Measured on the runs before #593: the steps before it take about 1 minute warm, the
     # log dump and teardown under 15 seconds, the image cache save under 30 seconds, so a run that
     # stalls to the step limit still ends with over 5 minutes of job time to spare. 37 since the
-    # step went to 30 (#678), 52 since it went to 45 (2026-11-23).
-    timeout-minutes: 52
+    # step went to 30 (#678), 52 since it went to 45 (2026-11-23), 67 since it went to 60 (#863).
+    timeout-minutes: 67
     needs: version
     if: ${{ github.event.inputs.skip_tests != 'true' }}
     # #600: this job only checks out, uses the Actions cache and builds images locally. It pushes
@@ -537,9 +539,11 @@ jobs:
       # job took 29.6 minutes (run on t/781, passed), 30.3 (t/757, passed) and was cut off at 30
       # in the last legacy smoke rows (t/750, which adds rows of its own). Every call is paced
       # at 90 a minute, so the time follows the number of calls, not the runner.
+      # #863 (2026-12-15): 60, not 45. The whole job took 42.8 to 45.0 minutes on the last nine
+      # successful runs, 45.0 on the v0.43.1 tag, where a timeout publishes nothing.
       - name: 🧪 Run Docker E2E tests (FULL - 63 tests)
         id: e2e
-        timeout-minutes: 45
+        timeout-minutes: 60
         run: npm run test:e2e:docker:full
 
       # #593: this runs BEFORE the image cache save so the dump is the first thing after a stalled
@@ -631,6 +635,12 @@ jobs:
     # whose deployment policy allows only main, develop and v* tags. Pinned by
     # tests/unit/workflow_secret_environment.test.js.
     environment: docker
+    # #864: GITHUB_TOKEN logs in to GHCR, so this job needs packages: write.
+    # A job-level block REPLACES the workflow-level one, so contents: read is
+    # repeated for checkout. Pinned by tests/unit/workflow_permissions.test.js.
+    permissions:
+      contents: read
+      packages: write
     timeout-minutes: 20
     needs: [version, lint, test, docker-e2e, validate-short-description]
     if: |
@@ -727,6 +737,12 @@ jobs:
     # whose deployment policy allows only main, develop and v* tags. Pinned by
     # tests/unit/workflow_secret_environment.test.js.
     environment: docker
+    # #864: GITHUB_TOKEN logs in to GHCR, so this job needs packages: write.
+    # A job-level block REPLACES the workflow-level one, so contents: read is
+    # repeated for checkout. Pinned by tests/unit/workflow_permissions.test.js.
+    permissions:
+      contents: read
+      packages: write
     timeout-minutes: 10
     needs: [version, docker-build]
     if: always() && needs.version.result == 'success' && needs.docker-build.result == 'success'
@@ -922,7 +938,9 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: 'npm'
+          # #893: no package cache here. Any run on main can write the cache a tag run
+          # restores, and setup-node turns the npm cache on by itself unless told not to.
+          package-manager-cache: false
 
       - name: ✅ Assert npm >= 11.5.1 (bundled, no in-place self-upgrade)
         run: |
@@ -934,8 +952,10 @@ jobs:
             exit 1
           fi
 
-      - name: 📦 Install dependencies
-        run: npm ci
+      # #893, ADR 0007: an install script here could request the OIDC token and publish
+      # under our name. The build does not need any.
+      - name: 📦 Install dependencies (no install scripts)
+        run: npm ci --ignore-scripts
 
       - name: 🏗️ Build project
         run: npm run build
@@ -1144,9 +1164,9 @@ jobs:
   # DROPPED under sufficiently high load.
   #
   # A SEPARATE JOB, not a step: a step cannot carry `permissions:`. The
-  # workflow-level block grants contents/packages/security-events with no
-  # `issues: write`, and every other job inherits it, so a top-level grant would
-  # hand tracker-write to every job that runs `npm ci` and Docker builds. That is
+  # workflow-level block is `contents: read` only (#864), and every other job
+  # inherits it, so a top-level `issues: write` would hand tracker-write to
+  # every job that runs `npm ci` and Docker builds. That is
   # the exact hazard #325's job split was created to avoid.
   #
   # All three permissions are required. Job-level `permissions:` REPLACE the

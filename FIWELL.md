@@ -10,9 +10,9 @@ Fiwell v2 is itself a fork of Actual Budget ([danielkuhnen/actual](https://githu
 - `fiwell` is what we deploy. It is pinned to a reviewed upstream release tag plus the
   Fiwell-only files below. Changes reach it through pull requests.
 
-`fiwell` is currently pinned to upstream **v0.42.1** (`@actual-app/api` 26.12.0). Since v0.29 the server publishes the
-compact tool surface by default (15 tools over the same 85 operations), which suits
-claude.ai better than the 85 legacy `actual_*` tools.
+`fiwell` is currently pinned to upstream **v0.47.0** (`@actual-app/api` 26.12.0). Since v0.29 the server publishes the
+compact tool surface by default (15 tools), which suits claude.ai better than the legacy
+`actual_*` tools, one per operation.
 
 Keep Fiwell changes in new files where possible (a new tool is one new file in
 `src/tools/`), so updating from upstream stays a clean merge. Fixes that are not

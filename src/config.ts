@@ -215,6 +215,10 @@ export const configSchema = z.object({
   //   MCP_TOOLS     extra individual tool names published on top of MCP_TOOLSETS.
   MCP_TOOLSETS: z.string().default('all'),
   MCP_TOOLS: z.string().default(''),
+  // Fiwell fork: legacy tool names taken OUT after MCP_TOOLSETS and MCP_TOOLS select, so one
+  // action of a compact tool (manage_budget_files: import, export) can stay off while its
+  // siblings (switch) run. Validated in resolvePublishedToolNames like MCP_TOOLS.
+  MCP_TOOLS_EXCLUDE: z.string().default(''),
   // MCP_READ_ONLY drops every write-capable tool, and operators read it as a safety
   // promise, so it is parsed STRICTLY and in this one place: trimmed and case-insensitive
   // 'true' or 'false'; unset or empty is false; anything else ('1', 'yes', 'on', a typo)

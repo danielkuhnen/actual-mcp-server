@@ -193,6 +193,7 @@ class ActualToolsManager implements CompactOperations {
   async initialize(settings: ToolsetSettings = {
     toolsets: config.MCP_TOOLSETS,
     tools: config.MCP_TOOLS,
+    exclude: config.MCP_TOOLS_EXCLUDE,
     readOnly: config.MCP_READ_ONLY,
     surface: config.MCP_TOOL_SURFACE,
     experimental: config.MCP_EXPERIMENTAL,

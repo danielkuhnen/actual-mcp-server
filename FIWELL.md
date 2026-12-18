@@ -23,7 +23,7 @@ Fiwell-specific should go upstream as a pull request instead.
 | File | Purpose |
 |------|---------|
 | `FIWELL.md` | This page |
-| `fly.staging.toml` | Fly.io app `fiwell-v2-mcp-staging` (region fra; Fly no longer takes new machines in cdg), writes on with every toolset but `admin`, pointing at `https://fiwell-v2-staging.fly.dev`, sign-in through Auth0 |
+| `fly.staging.toml` | Fly.io app `fiwell-v2-mcp-staging` (region fra; Fly no longer takes new machines in cdg), writes on with every toolset but `admin` (plus bank sync and budget switching), pointing at `https://fiwell-v2-staging.fly.dev`, sign-in through Auth0 |
 | `.github/workflows/fiwell-staging-deploy.yml` | Deploys to Fly on every push to `fiwell` |
 
 ## Sign-in through Auth0
@@ -106,9 +106,11 @@ code (a key form in the OAuth flow, keys stored encrypted per user), best propos
 
 ## Writes and what to do when one goes wrong
 
-Writes are on since 2026-12-18 (`MCP_READ_ONLY=false`), with every toolset but `admin`, plus bank sync (`MCP_TOOLS=manage_accounts`)
-(`MCP_TOOLSETS` in `fly.staging.toml`). Each person can only change the budgets Fiwell shares
-with them. Set `MCP_READ_ONLY` back to `true` to turn writes off again.
+Writes are on since 2026-12-18 (`MCP_READ_ONLY=false`), with every toolset but `admin`
+(`MCP_TOOLSETS` in `fly.staging.toml`). From `admin`, `MCP_TOOLS` adds bank sync
+(`manage_accounts`) and switching between the person's own budgets (`manage_budget_files`),
+and `MCP_TOOLS_EXCLUDE` keeps that tool's import and export off. Each person can only change
+the budgets Fiwell shares with them. Set `MCP_READ_ONLY` back to `true` to turn writes off again.
 
 What exists if a write goes wrong:
 
@@ -118,10 +120,22 @@ What exists if a write goes wrong:
   its time and the client that made it, and nothing in Actual is deleted outright (a delete
   sets a tombstone). So the MCP's changes after a given time can be found and reverted with new
   messages, without touching what the person changed themselves. No tool does this yet.
-- Fly volume snapshots of `fiwell-v2-staging` (the sync-server): daily, kept 5 days. Restoring
+- Fly volume snapshots of `fiwell-v2-staging` (the sync-server): daily, kept 30 days (raised from 5 on 2026-12-18). Restoring
   one rolls back the whole server, everyone's budgets, so it is for disasters only.
 - Not the app's undo: Ctrl+Z in Fiwell only undoes that tab's own last changes; changes that
   arrive by sync, the MCP's included, are not in it.
+
+## Fork changes to upstream code
+
+`MCP_TOOLS_EXCLUDE` (2026-12-18) takes single operations out after `MCP_TOOLSETS` and
+`MCP_TOOLS` select, so `manage_budget_files` can switch budgets without import and export.
+It touches `src/config.ts`, `src/lib/toolsets.ts`, `src/actualToolsManager.ts`, `.env.example`
+and `docs/reference/configuration.md`, and `src/compact/tools/manage_budget_files.ts` describes
+only the actions a server publishes (the full text is upstream's, unchanged), and
+`tests/unit/config_drift.test.js` counts the new default; its test is `tests/fiwell/tools_exclude.test.js`
+(`npm run build && node tests/fiwell/tools_exclude.test.js`). It is generic, so it is a
+candidate for an upstream pull request. On an upstream merge keep it, unless upstream has
+added an equivalent setting by then.
 
 ## Updating to a new upstream release
 

@@ -1,7 +1,7 @@
 import { budgetSelectorRule, showDiscoveredBudgets, validBudgetSelector } from '../../lib/budgetSelector.js';
 import { z } from 'zod';
 import { asFields, issue, needs, strict } from '../refine.js';
-import type { CompactActionRow, CompactToolSpec } from '../types.js';
+import { FULL_SURFACE, type CompactActionRow, type CompactToolSpec, type DescriptionContext } from '../types.js';
 
 /**
  * manage_budget_files (#678): the compact front for the three budget file tools. Selector
@@ -77,20 +77,46 @@ const exportFields = asFields(
   }),
 );
 
+/**
+ * Fiwell fork: the text names only the actions this server publishes, so a server that keeps
+ * import and export off (MCP_TOOLS_EXCLUDE) does not offer them. The full surface gives
+ * upstream's text unchanged.
+ */
+function describe(ctx: DescriptionContext): string {
+  const a = ctx.hasAction;
+  const verbs = [a('switch') && 'switch the active budget', a('import') && 'import a budget file', a('export') && 'export the active budget to a file']
+    .filter((x): x is string => typeof x === 'string');
+  const lead = verbs.length > 2 ? `${verbs.slice(0, -1).join(', ')}, or ${verbs[verbs.length - 1]}` : verbs.join(' or ');
+  const returns = [
+    a('switch') && '{ success, budgetName, budgetId, serverUrl, message } (switch)',
+    a('import') && '{ result: { success, budgetId, type, source, message } } (import)',
+    a('export') && '{ result: { success, path, filename, directory, bytes, sha256, message } } (export)',
+  ].filter((x): x is string => typeof x === 'string');
+  return (
+    `${lead.replace(/^./, (c) => c.toUpperCase())}; pick one \`action\`. To list the ` + (showDiscoveredBudgets ? 'available budget names use' : 'configured budget names use') + ' list_entities with type budget_file; budget months are manage_budget_months. Other fields are refused.\n' +
+    (a('switch')
+      ? 'switch: budget_name; takes effect now in this session; other open sessions keep theirs; remembered per caller, so a new session of the same caller starts on it (holders of the one legacy bearer token are one caller); an unconfigured or not permitted name is refused. Locked budgets cannot be switched to.\n' +
+        'switch loads the target budget, and a load failure can surface on the next call instead; undo it by switching back.\n'
+      : '') +
+    (a('import')
+      ? 'import: exactly one of path (a file on the server, max 4096 characters) or base64 (max 67108864 characters); optional type (actual, ynab4, ynab5; default actual), filename (base64 only); a caller limited to some budgets is refused; a long import can time out.\n' +
+        'import ADDS a budget and replaces nothing: each import makes a new local copy and normally uploads it as a NEW server budget file (a failed upload leaves it local only); the returned budgetId is that local id, not a Sync ID; confirm before importing.\n' +
+        'After an import, success or failure, the next call from every session (this one included) reloads that session\'s own configured budget, so later calls do not reach the imported budget; to use it, an operator adds its Sync ID to the server configuration. Nothing removes the uploaded server file.\n'
+      : '') +
+    (a('export')
+      ? 'export: optional filename; writes the whole active budget (every account and transaction) as a .zip into the server\'s export directory and OVERWRITES a file of the same name; the file contents are not returned; only deleting the file on the server host removes it.\n'
+      : '') +
+    `Returns ${returns.join(', ')}.`
+  );
+}
+
 export const manageBudgetFiles: CompactToolSpec = {
   name: 'manage_budget_files',
   domain: 'Changing data',
   summary: 'Switch the active budget, import a budget file or export the active budget.',
   examplePrompt: 'Export my budget to a file.',
-  description:
-    'Switch the active budget, import a budget file, or export the active budget to a file; pick one `action`. To list the ' + (showDiscoveredBudgets ? 'available budget names use' : 'configured budget names use') + ' list_entities with type budget_file; budget months are manage_budget_months. Other fields are refused.\n' +
-    'switch: budget_name; takes effect now in this session; other open sessions keep theirs; remembered per caller, so a new session of the same caller starts on it (holders of the one legacy bearer token are one caller); an unconfigured or not permitted name is refused. Locked budgets cannot be switched to.\n' +
-    'switch loads the target budget, and a load failure can surface on the next call instead; undo it by switching back.\n' +
-    'import: exactly one of path (a file on the server, max 4096 characters) or base64 (max 67108864 characters); optional type (actual, ynab4, ynab5; default actual), filename (base64 only); a caller limited to some budgets is refused; a long import can time out.\n' +
-    'import ADDS a budget and replaces nothing: each import makes a new local copy and normally uploads it as a NEW server budget file (a failed upload leaves it local only); the returned budgetId is that local id, not a Sync ID; confirm before importing.\n' +
-    'After an import, success or failure, the next call from every session (this one included) reloads that session\'s own configured budget, so later calls do not reach the imported budget; to use it, an operator adds its Sync ID to the server configuration. Nothing removes the uploaded server file.\n' +
-    'export: optional filename; writes the whole active budget (every account and transaction) as a .zip into the server\'s export directory and OVERWRITES a file of the same name; the file contents are not returned; only deleting the file on the server host removes it.\n' +
-    'Returns { success, budgetName, budgetId, serverUrl, message } (switch), { result: { success, budgetId, type, source, message } } (import), { result: { success, path, filename, directory, bytes, sha256, message } } (export).',
+  description: describe(FULL_SURFACE),
+  describeFor: describe,
   selector: 'action',
   actions: new Map<string, CompactActionRow>([
     ['switch', { legacy: 'actual_budgets_switch', fields: switchFields, rename: { budget_name: 'budgetName' } }],

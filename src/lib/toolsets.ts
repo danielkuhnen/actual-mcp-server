@@ -304,6 +304,13 @@ export interface ToolsetSettings {
   toolsets: string;
   /** MCP_TOOLS: comma list of extra tool names. */
   tools: string;
+  /**
+   * MCP_TOOLS_EXCLUDE (Fiwell fork): comma list of LEGACY tool names removed after MCP_TOOLSETS
+   * and MCP_TOOLS select, on every surface. An excluded tool is hidden and refused exactly like
+   * one MCP_TOOLSETS leaves out (same reason), and a compact action that calls it is left out of
+   * that compact tool. Optional: omitted or empty excludes nothing.
+   */
+  exclude?: string;
   /** MCP_READ_ONLY, already parsed by configSchema. */
   readOnly: boolean;
   /** MCP_EXPERIMENTAL: comma list of enabled experimental feature names. Empty or omitted means none. */
@@ -352,6 +359,24 @@ export interface PublishedPolicy {
 
 const splitList = (raw: string): string[] =>
   raw.split(',').map((t) => t.trim()).filter(Boolean);
+
+/**
+ * Fiwell fork: the validated MCP_TOOLS_EXCLUDE names. Legacy names only on every surface,
+ * because an exclusion is per operation; an unknown name (a compact name included) stops
+ * startup, like MCP_TOOLS.
+ */
+function excludedNames(registeredNames: readonly string[], settings: ToolsetSettings): ReadonlySet<string> {
+  const registered = new Set(registeredNames);
+  const names = [...new Set(splitList(settings.exclude ?? '').map(resolveToolAlias))];
+  const unknown = names.filter((t) => !registered.has(t));
+  if (unknown.length > 0) {
+    throw new Error(
+      `Unknown tool in MCP_TOOLS_EXCLUDE: ${unknown.map((t) => `"${t}"`).join(', ')}. ` +
+        `Use legacy tool names (for example actual_budgets_import), on every surface.`,
+    );
+  }
+  return new Set(names);
+}
 
 interface LegacyResolution {
   readonly published: string[];
@@ -448,6 +473,8 @@ function resolveLegacy(registeredNames: readonly string[], settings: ToolsetSett
     }
   }
   extras.forEach((n) => selected.add(n));
+  // Fiwell fork: MCP_TOOLS_EXCLUDE wins over MCP_TOOLSETS and MCP_TOOLS.
+  excludedNames(registeredNames, settings).forEach((n) => selected.delete(n));
   // A tool of a feature that is not enabled leaves `selected` whatever put it there (MCP_TOOLSETS=all
   // selects every registered name), so no selection path can publish it.
   const gatedOff = new Set<string>();
@@ -563,6 +590,9 @@ export function resolvePublishedToolNames(
       mappedAliases.push(Object.freeze({ alias, tool: target }));
       COMPACT_ALIAS_DETAILS.get(alias)!.legacy.forEach((n) => selectedLegacy.add(n));
     }
+    // Fiwell fork: a compact MCP_TOOLS entry selects every operation it maps to; the
+    // exclusion takes the excluded ones back out, so they keep their MCP_TOOLSETS hide.
+    excludedNames(registeredNames, settings).forEach((n) => selectedLegacy.delete(n));
   }
   const published: string[] = [];
   const hidden = new Map<string, ToolUnavailableSetting>();

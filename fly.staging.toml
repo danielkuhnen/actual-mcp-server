@@ -44,12 +44,14 @@ primary_region = 'fra'
   # Writes are on (decided 2026-12-18). 'true' hides and refuses every write tool again.
   MCP_READ_ONLY = 'false'
   # Every toolset but admin: the assistant can change transactions, budget amounts,
-  # rules, schedules, accounts, categories and payees in the caller's own budget, but
-  # cannot switch, import or export budget files, start a bank sync, or close sessions.
+  # rules, schedules, accounts, categories and payees in the caller's own budget.
   MCP_TOOLSETS = 'context,transactions,analysis,budget,rules,schedules,structure,query'
-  # Plus bank sync (Daniel 2026-12-18): manage_accounts selects its bank_sync action, the
-  # only one outside the toolsets above. Switch/import/export budget files stay off.
-  MCP_TOOLS = 'manage_accounts'
+  # Plus, from admin (Daniel 2026-12-18): bank sync (manage_accounts action bank_sync) and
+  # switching between the caller's own budgets (manage_budget_files action switch).
+  MCP_TOOLS = 'manage_accounts,manage_budget_files'
+  # Import and export stay off (export would leave copies of budgets on this server's disk).
+  # Session list/close are not on the compact surface at all.
+  MCP_TOOLS_EXCLUDE = 'actual_budgets_import,actual_budgets_export'
   AUTH_PROVIDER = 'oidc'
   OIDC_RESOURCE = 'https://fiwell-v2-mcp-staging.fly.dev/http'
   # Budgets come from the Fiwell sync-server's own sharing, per signed-in user.

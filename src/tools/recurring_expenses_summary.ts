@@ -33,7 +33,7 @@ const InputSchema = z.object({
   months: z.number().int().min(1).max(60).optional()
     .describe('Lookback in months (1 to 60) ending at endDate; not with startDate. Default 18'),
   accountIds: z.array(z.string().min(1)).min(1).max(100).optional()
-    .describe('Account ids to limit the scan to, from actual_accounts_list; a name is refused with the id it matches. Omit for all accounts'),
+    .describe('Account ids to limit the scan to, from actual_accounts_list; a name is refused with the id it matches. Omit for every on-budget account; name an off-budget account to include it'),
   minOccurrences: z.number().int().min(2).max(100).default(3)
     .describe('Fewest posted occurrences (2 to 100) for a series to count. Default 3'),
   includeInactive: z.boolean().default(false)
@@ -54,6 +54,7 @@ export default createTool({
   description: [
     'Detect recurring expenses (subscriptions, bills) from posted transaction history, without relying on schedules.',
     'Transfers, income, starting balances, and split-parent duplicates are excluded; a transfer is never recurring.',
+    'Off-budget accounts are left out unless accountIds names them; excludedOffBudget lists what was left out.',
     'Date drift and month-end clamping are tolerated, distinct amount lanes for one payee stay separate, and a later contiguous lane is treated as a price change with the exact new latestAmount preserved.',
     'A series that has gone quiet is inactive after a two-miss rule; includeInactive controls whether it appears.',
     'Annualized amounts use exact integer multipliers: weekly 52, biweekly 26, monthly 12, quarterly 4, yearly 1.',

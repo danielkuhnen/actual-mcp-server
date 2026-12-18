@@ -50,6 +50,7 @@ const LEGACY_SMOKE = [
   'actual_transactions_filter', // #756: the legacy off-budget accountId refusal
   'actual_transactions_search_by_category', // #750: the legacy split-child search
   'actual_transactions_search_by_payee', // #802: the legacy shared-name payee search
+  'actual_recurring_expenses_summary', // #907: the legacy off-budget exclusion and excludedOffBudget
   'actual_transactions_aggregate', // #881: the legacy off-budget exclusion and excludedOffBudget
   'actual_categories_get',
   'actual_categories_create', // #763: the legacy unknown-group refusal text
@@ -86,6 +87,17 @@ const LEGACY_SMOKE = [
   'actual_budgets_get_months',
   'actual_budgets_list_available',
   'actual_tags_list',
+  'actual_dashboard_pages_list', // #706: the legacy read tools next to their compact rows
+  'actual_dashboard_widgets_list', // #706
+  'actual_dashboard_pages_create', // #707: the legacy page write tools next to their compact rows
+  'actual_dashboard_pages_rename', // #707
+  'actual_dashboard_pages_delete', // #707
+  'actual_dashboard_pages_reset', // #707
+  'actual_dashboard_widgets_add', // #708: the legacy widget and layout write tools next to their compact rows
+  'actual_dashboard_widgets_update', // #708
+  'actual_dashboard_widgets_remove', // #708
+  'actual_dashboard_widgets_copy', // #708
+  'actual_dashboard_layout_update', // #708
   'actual_notes_get',
   'actual_categories_get_automations', // #840: the experimental read tool, published only with MCP_EXPERIMENTAL
   'actual_budgets_apply_templates', // #841: experimental template writes, published only with MCP_EXPERIMENTAL

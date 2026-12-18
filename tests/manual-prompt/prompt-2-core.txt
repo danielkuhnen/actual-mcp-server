@@ -1,6 +1,6 @@
 ─────────────────────────────────────────────────────────────────────────────────
 PROMPT 2 OF 3: CORE CRUD
-  Tests ~54 operations covering accounts, categories, payees, rules, transactions,
+  Tests ~57 operations covering accounts, categories, payees, rules, transactions,
   schedules and tags, on the DEFAULT compact tool surface (manage_* tools take an
   `action` selector, list_entities a `type`, search_transactions a `by`).
   Paste this into the SAME chat session after Prompt 1 passes.
@@ -27,6 +27,7 @@ WHAT IT TESTS
   Phase 6:   Transactions                   (12 operations)
   Phase 6b:  Schedules                       (5 operations)
   Phase 6c:  Tags                            (7 operations)
+  Phase 6d:  Dashboard reads, pages, widgets  (23 operations)
 ─────────────────────────────────────────────────────────────────────────────────
 ─── PROMPT START ────────────────────────────────────────────────────────────────
 
@@ -410,7 +411,7 @@ NEGATIVE for this phase:
 
 **Phase 6c: Tags (7 operations):**
 
-A tag is the "#word" in a transaction's notes. The tag list (manage_tags) only holds a colour and a
+A tag is the "#word" in a transaction's notes. The tag list (manage_categories, entity "tag") only holds a colour and a
 description per word, stored WITHOUT a leading "#". The first five operations need no account; the
 last two create one transaction in `{txn_acct_id}` and delete it again.
 
@@ -419,24 +420,24 @@ last two create one transaction in `{txn_acct_id}` and delete it again.
   Expect: array (possibly empty), no error
   Save count as `{tag_count_before}`
 
-- manage_tags, action: "create"
-  Input: { action: "create", tag: "MCP-Tag-{TS}", color: "#33aa33", description: "Prompt suite fixture" }
+- manage_categories, action: "create"
+  Input: { action: "create", entity: "tag", tag: "MCP-Tag-{TS}", color: "#33aa33", description: "Prompt suite fixture" }
   Expect: created with id
   Save as `{tag_id}`
   Verify: list_entities type "tag" now contains it
 
-- manage_tags, action: "create" (SAME word again, documented upsert)
-  Input: { action: "create", tag: "MCP-Tag-{TS}" }
+- manage_categories, action: "create" (SAME word again, documented upsert)
+  Input: { action: "create", entity: "tag", tag: "MCP-Tag-{TS}" }
   Expect: the SAME id as `{tag_id}` comes back, and list_entities type "tag" does NOT grow.
           This operation is an upsert on the word, so a second create is not a duplicate.
 
-- manage_tags, action: "update"
-  Input: { action: "update", id: "{tag_id}", tag: "MCP-Tag-{TS}-renamed", color: "#112233" }
+- manage_categories, action: "update"
+  Input: { action: "update", entity: "tag", id: "{tag_id}", tag: "MCP-Tag-{TS}-renamed", color: "#112233" }
   Expect: success
   Verify: the new word appears in list_entities type "tag"
 
-- manage_tags, action: "delete"
-  Input: { action: "delete", id: "{tag_id}" }
+- manage_categories, action: "delete"
+  Input: { action: "delete", entity: "tag", id: "{tag_id}" }
   Expect: success
   Verify: the tag is ABSENT from list_entities type "tag". The delete is a soft delete (tombstone),
           so absence from the list is the correct check, not an error on re-read.
@@ -454,16 +455,101 @@ last two create one transaction in `{txn_acct_id}` and delete it again.
   Cleanup: manage_transactions { action: "delete", id: "{tag_txn_id}" }, then the same search returns no row.
 
 NEGATIVES for this phase:
-- manage_tags, action: "update" with { action: "update", id: "00000000-0000-0000-0000-000000000000", tag: "x" }
+- manage_categories, action: "update" with { action: "update", entity: "tag", id: "00000000-0000-0000-0000-000000000000", tag: "x" }
   Expect: a not-found error. A silent success would mean the pre-flight guard is gone.
-- manage_tags, action: "update" with only an id and no fields
+- manage_categories, action: "update" with { action: "update", entity: "tag", id: "{tag_id}" } (an id and no fields)
   Expect: a validation error saying at least one of tag, color or description is required.
-- manage_tags, action: "delete" with { action: "delete", id: "00000000-0000-0000-0000-000000000000" }
+- manage_categories, action: "delete" with { action: "delete", entity: "tag", id: "00000000-0000-0000-0000-000000000000" }
   Expect: a not-found error.
 
 ---
 
-**Phase 2 to 6c Summary:**
+**Phase 6d: Dashboard reads, page writes and widget writes (23 operations; the writes use a page this phase creates and deletes, never the default page):**
+
+- list_entities, type: "dashboard_page"
+  Input: { type: "dashboard_page" }
+  Expect: at least one page; each row has exactly id, name and sort_order (no tombstone), in display order.
+  Save the first id as `{dash_page_id}`.
+
+- list_entities, type: "dashboard_widget" with a page
+  Input: { type: "dashboard_widget", page_id: "{dash_page_id}" }
+  Expect: an array; every row has dashboard_page_id = `{dash_page_id}` and no tombstone.
+
+- list_entities, type: "dashboard_widget" without a page
+  Input: { type: "dashboard_widget" }
+  Expect: an array holding at least the rows of the previous call.
+
+NEGATIVES for this phase:
+- list_entities, type: "dashboard_widget" with page_id "00000000-0000-4000-8000-0000000000ff"
+  Expect: a not-found refusal that points at list_entities with type dashboard_page, not an empty list.
+
+- manage_dashboards, action: "create_page"
+  Input: { action: "create_page", name: "MCP prompt page" }
+  Expect: { id, success: true }. Save the id as `{new_page_id}`. list_entities type "dashboard_page" now lists one more page.
+
+- manage_dashboards, action: "rename_page"
+  Input: { action: "rename_page", page_id: "{new_page_id}", name: "MCP prompt page renamed" }
+  Expect: success; the page is listed under the new name.
+
+- manage_dashboards, action: "reset_page"
+  Input: { action: "reset_page", page_id: "{new_page_id}" }
+  Expect: success; list_entities type "dashboard_widget" for the page returns the default widgets (at least one).
+
+- manage_dashboards, action: "delete_page"
+  Input: { action: "delete_page", page_id: "{new_page_id}" }
+  Expect: success; the page is gone and the list matches the one saved at the start of this phase.
+
+NEGATIVES for the writes:
+- manage_dashboards, action: "rename_page" with { action: "rename_page", page_id: "00000000-0000-4000-8000-0000000000ff", name: "Ghost" }
+  Expect: a not-found refusal, and no extra page in list_entities (upstream would create a ghost page).
+- manage_dashboards, action: "delete_page" with the same unknown page_id
+  Expect: a not-found refusal, nothing deleted.
+- manage_dashboards, action: "reset_page" with the same unknown page_id
+  Expect: a not-found refusal, nothing changed.
+- manage_dashboards, action: "create_page" with name ""
+  Expect: a validation error, no page created.
+
+
+Widget and layout writes (#708), on `{new_page_id}` while it exists (run these after rename_page and before delete_page):
+- manage_dashboards, action: "add_widget"
+  Input: { action: "add_widget", page_id: "{new_page_id}", widget_type: "markdown-card", meta: { content: "MCP prompt widget" } }
+  Expect: { id, success: true }. Save the id as `{widget_id}`. list_entities type "dashboard_widget" for the page lists it with width 4 and height 2.
+
+- manage_dashboards, action: "update_widget"
+  Input: { action: "update_widget", widget_id: "{widget_id}", meta: { content: "MCP prompt widget changed" } }
+  Expect: success; the widget's meta is exactly the new object and its type is still markdown-card.
+
+- manage_dashboards, action: "update_layout"
+  Input: { action: "update_layout", page_id: "{new_page_id}", layout: [{ widget_id: "{widget_id}", x: 1, y: 40, width: 5, height: 3 }] }
+  Expect: success; the widget is at x 1, y 40, size 5 by 3.
+
+- manage_dashboards, action: "copy_widget"
+  Input: { action: "copy_widget", widget_id: "{widget_id}", page_id: "{new_page_id}" }
+  Expect: success; the page has one more widget, with an id of its own and the same type, size and meta. It goes away with the page.
+
+- manage_dashboards, action: "remove_widget"
+  Input: { action: "remove_widget", widget_id: "{widget_id}" }
+  Expect: success; the widget is no longer listed.
+
+NEGATIVES for the widget writes:
+- manage_dashboards, action: "add_widget" with page_id "00000000-0000-4000-8000-0000000000ff"
+  Expect: a not-found refusal, nothing created.
+- manage_dashboards, action: "add_widget" with a widget_id of your own
+  Expect: a validation error (the id is always generated), nothing overwritten.
+- manage_dashboards, action: "add_widget" with x 2 and no y, then with x 10, y 0 and no width
+  Expect: a validation error for each ("x and y", and "x + width must be at most 12").
+- manage_dashboards, action: "update_widget" with an unknown widget_id
+  Expect: a not-found refusal and no ghost widget.
+- manage_dashboards, action: "remove_widget" with an unknown widget_id
+  Expect: a not-found refusal.
+- manage_dashboards, action: "copy_widget" with an unknown page_id
+  Expect: a not-found refusal and no orphan widget.
+- manage_dashboards, action: "update_layout" listing a widget that is not on the page
+  Expect: a not-found refusal and nothing moved.
+
+---
+
+**Phase 2 to 6d Summary:**
 After completing all phases, output:
 ```
 === PROMPT 2 RESULTS ===
@@ -476,7 +562,8 @@ Phase 5b Batch/Upsert:     X / 4
 Phase 6  Transactions:     X / 12
 Phase 6b Schedules:        X / 5
 Phase 6c Tags:             X / 7
-Total:                     X / 54
+Phase 6d Dashboard:        X / 23
+Total:                     X / 77
 Failed:        X
 Informational: X
 Active IDs: txn_acct_id={txn_acct_id}, txn1_id={txn1_id}, txn2_id={txn2_id}, payee_id={payee_id}, upsert_rule_id={upsert_rule_id}

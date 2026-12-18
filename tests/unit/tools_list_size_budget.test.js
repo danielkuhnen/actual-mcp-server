@@ -141,7 +141,17 @@ for (const k of ['MCP_TOOLSETS', 'MCP_TOOLS', 'MCP_READ_ONLY', 'MCP_TOOL_SURFACE
 //   #887 (matchCount and matchTotalAmount on the four limited searches): the default list is 128,417
 //   bytes (128,096 before, 321 added: one clause on each legacy search description and the compact
 //   search_transactions lines). The per-tool ceiling is unchanged; the total ceiling is the measured total plus 8.
-const TOTAL_CEILING = 128425;
+// #907: +106 bytes, one sentence on actual_recurring_expenses_summary (off-budget accounts left out unless named); the compact
+// summarize_transactions line got 21 bytes shorter. The default list is 142,083 bytes, the ceiling that plus 8. The per-tool ceiling is unchanged.
+// #888: +17 bytes, the query tool text names the raw_synced_data field, which no listing returns any more.
+// #895: +87 bytes, one sentence: raw_synced_data is large, select it only to troubleshoot bank sync.
+// #867: +304 bytes, a range bound is a number or a date on the four legacy rule tools, and the value text says which.
+// #706: +1,473 bytes, the two dashboard list tools (default list 128,834 to 130,307). list_entities is
+// kept under the per-tool ceiling by shorter wording; see COMPACT_TOTAL_CEILING.
+// #707: +3,664 bytes, the four dashboard page write tools (default list 130,307 to 133,971).
+// #708: +7,279 bytes (five widget and layout tools), see TOTAL_CEILING: the default legacy list is 141,250 bytes, the ceiling that plus 8.
+// #907 review: +53 bytes, the legacy accountIds text says omitting it covers every on-budget account (default list 142,136, ceiling that plus 8).
+const TOTAL_CEILING = 142144;
 const PER_TOOL_CEILING = 4090;
 // #840: the legacy ceiling WITH the experimental feature budget_automations enabled. The default
 // list is unchanged (TOTAL_CEILING above is not raised); enabling the feature adds one tool,
@@ -173,7 +183,15 @@ const PER_TOOL_CEILING = 4090;
 // 89 tools, 136,809 bytes (136,553 before, 256 added); the ceiling is that plus 8.
 // #887 (match totals, see TOTAL_CEILING): with the feature on, 89 tools, 137,130 bytes (136,809 before,
 // 321 added); the ceiling is that plus 8.
-const EXPERIMENTAL_TOTAL_CEILING = 137138;
+// #888: +17 bytes, the query tool text names the raw_synced_data field, which no listing returns any more.
+// #895: +87 bytes, one sentence: raw_synced_data is large, select it only to troubleshoot bank sync.
+// #867: +304 bytes, see TOTAL_CEILING.
+// #706: +1,473 bytes, see TOTAL_CEILING (feature-on list 139,020).
+// #707: +3,664 bytes, see TOTAL_CEILING (feature-on list 142,684).
+// #708: +7,279 bytes, see TOTAL_CEILING (feature-on list 149,963).
+// #907: +106 bytes, see TOTAL_CEILING (feature-on list 150,796); the ceiling is that plus 8.
+// #907 review: +53 bytes, see TOTAL_CEILING (feature-on list 150,849); the ceiling is that plus 8.
+const EXPERIMENTAL_TOTAL_CEILING = 150857;
 // The ceiling for the compact tools COMBINED (what the `compact` surface lists; the design
 // record plans 15). The per-tool ceiling above applies to each compact entry unchanged. The
 // `all` surface lists both, so its budget is the sum of the two ceilings, never a third number.
@@ -202,7 +220,17 @@ const EXPERIMENTAL_TOTAL_CEILING = 137138;
 // summarize_transactions, which stays under the per-tool ceiling); the ceiling is that plus 8.
 // #887 (match totals, see TOTAL_CEILING) measured the compact total at 46,543 bytes with the feature
 // published (46,462 before, 81 added, all in search_transactions); the ceiling is that plus 8.
-const COMPACT_TOTAL_CEILING = 46551;
+// #888: +17 bytes, the query tool text names the raw_synced_data field, which no listing returns any more.
+// #895: +86 bytes, one sentence: raw_synced_data is large, select it only to troubleshoot bank sync.
+// #867: +32 bytes, manage_rules says date takes isbetween with two dates.
+// #706: the compact total is 46,867 bytes with the feature on: list_entities names two more types and takes
+// page_id, and some of its older wording was cut to stay under PER_TOOL_CEILING (4,072 bytes by default,
+// 4,089 with the feature on).
+// #707: manage_dashboards (page actions) is back as the 15th compact tool, which #705 had folded to 14:
+// the compact total is 47,010 bytes with the feature on. Its page text is about a third of the per-tool
+// ceiling so #708 can add the widget actions.
+// #708 (the widget and layout actions of manage_dashboards) raised the fifteen-tool total from 47,010 to 48,749 bytes (1,739 more); the ceiling is that plus 8. The per-tool ceiling is unchanged and the entry stays under it.
+const COMPACT_TOTAL_CEILING = 48757;
 
 const sizeOf = (value) => Buffer.byteLength(JSON.stringify(value));
 

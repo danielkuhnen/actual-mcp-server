@@ -25,7 +25,6 @@ Fiwell-specific should go upstream as a pull request instead.
 | `FIWELL.md` | This page |
 | `fly.staging.toml` | Fly.io app `fiwell-v2-mcp-staging` (region fra; Fly no longer takes new machines in cdg), read-only, pointing at `https://fiwell-v2-staging.fly.dev`, sign-in through Auth0 |
 | `.github/workflows/fiwell-staging-deploy.yml` | Deploys to Fly on every push to `fiwell` |
-| `src/lib/fiwell-search-rows.ts` | Leaves `raw_synced_data` (the bank's raw JSON, about 1.3k characters per row) out of the four limited searches, called from `src/tools/transactions_search_by_{amount,category,month,payee}.ts`. Upstream is deciding it in agigante80/actual-mcp-server#888; drop this file, the four calls and `tests/fiwell/search_rows.test.js` (run it by hand with `node tests/fiwell/search_rows.test.js`: upstream requires every file in tests/unit to be in its test chain) once that lands |
 
 ## Sign-in through Auth0
 
@@ -115,8 +114,6 @@ code (a key form in the OAuth flow, keys stored encrypted per user), best propos
    has migrated.
 4. Open a pull request merging the new tag into `fiwell`, and bump `VERSION` in
    `fly.staging.toml`. Merging it deploys.
-5. Keep the `raw_synced_data` patch (see Fiwell-only files): when a search tool conflicts, take
-   upstream's version and put the `withoutRawSyncedData(t)` call back in its row mapping.
 
 ## Upstream workflows
 

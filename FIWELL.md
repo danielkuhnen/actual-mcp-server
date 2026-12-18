@@ -10,9 +10,9 @@ Fiwell v2 is itself a fork of Actual Budget ([danielkuhnen/actual](https://githu
 - `fiwell` is what we deploy. It is pinned to a reviewed upstream release tag plus the
   Fiwell-only files below. Changes reach it through pull requests.
 
-`fiwell` is currently pinned to upstream **v0.42.1** (`@actual-app/api` 26.12.0). Since v0.29 the server publishes the
-compact tool surface by default (15 tools over the same 85 operations), which suits
-claude.ai better than the 85 legacy `actual_*` tools.
+`fiwell` is currently pinned to upstream **v0.47.0** (`@actual-app/api` 26.12.0). Since v0.29 the server publishes the
+compact tool surface by default (15 tools), which suits claude.ai better than the legacy
+`actual_*` tools, one per operation.
 
 Keep Fiwell changes in new files where possible (a new tool is one new file in
 `src/tools/`), so updating from upstream stays a clean merge. Fixes that are not
@@ -23,7 +23,7 @@ Fiwell-specific should go upstream as a pull request instead.
 | File | Purpose |
 |------|---------|
 | `FIWELL.md` | This page |
-| `fly.staging.toml` | Fly.io app `fiwell-v2-mcp-staging` (region fra; Fly no longer takes new machines in cdg), read-only, pointing at `https://fiwell-v2-staging.fly.dev`, sign-in through Auth0 |
+| `fly.staging.toml` | Fly.io app `fiwell-v2-mcp-staging` (region fra; Fly no longer takes new machines in cdg), writes on with every toolset but `admin`, pointing at `https://fiwell-v2-staging.fly.dev`, sign-in through Auth0 |
 | `.github/workflows/fiwell-staging-deploy.yml` | Deploys to Fly on every push to `fiwell` |
 
 ## Sign-in through Auth0
@@ -103,6 +103,25 @@ passed to `@actual-app/api` as `sessionToken`. No MCP server, this one included,
 key per signed-in user yet. Doing so would remove the shared sync-server password: each
 person would paste their own key once at sign-in, and could revoke it in Fiwell. That needs
 code (a key form in the OAuth flow, keys stored encrypted per user), best proposed upstream.
+
+## Writes and what to do when one goes wrong
+
+Writes are on since 2026-12-18 (`MCP_READ_ONLY=false`), with every toolset but `admin`
+(`MCP_TOOLSETS` in `fly.staging.toml`). Each person can only change the budgets Fiwell shares
+with them. Set `MCP_READ_ONLY` back to `true` to turn writes off again.
+
+What exists if a write goes wrong:
+
+- The AI clients: Claude and ChatGPT see which tools write (the tool annotations) and can be
+  set to ask before each one. That is the first line of defence.
+- The sync-server's history: every change to a budget is a message on the sync-server, with
+  its time and the client that made it, and nothing in Actual is deleted outright (a delete
+  sets a tombstone). So the MCP's changes after a given time can be found and reverted with new
+  messages, without touching what the person changed themselves. No tool does this yet.
+- Fly volume snapshots of `fiwell-v2-staging` (the sync-server): daily, kept 5 days. Restoring
+  one rolls back the whole server, everyone's budgets, so it is for disasters only.
+- Not the app's undo: Ctrl+Z in Fiwell only undoes that tab's own last changes; changes that
+  arrive by sync, the MCP's included, are not in it.
 
 ## Updating to a new upstream release
 

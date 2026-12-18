@@ -106,7 +106,7 @@ code (a key form in the OAuth flow, keys stored encrypted per user), best propos
 
 ## Writes and what to do when one goes wrong
 
-Writes are on since 2026-12-18 (`MCP_READ_ONLY=false`), with every toolset but `admin`
+Writes are on since 2026-12-18 (`MCP_READ_ONLY=false`), with every toolset but `admin`, plus bank sync (`MCP_TOOLS=manage_accounts`)
 (`MCP_TOOLSETS` in `fly.staging.toml`). Each person can only change the budgets Fiwell shares
 with them. Set `MCP_READ_ONLY` back to `true` to turn writes off again.
 

@@ -47,6 +47,9 @@ primary_region = 'fra'
   # rules, schedules, accounts, categories and payees in the caller's own budget, but
   # cannot switch, import or export budget files, start a bank sync, or close sessions.
   MCP_TOOLSETS = 'context,transactions,analysis,budget,rules,schedules,structure,query'
+  # Plus bank sync (Daniel 2026-12-18): manage_accounts selects its bank_sync action, the
+  # only one outside the toolsets above. Switch/import/export budget files stay off.
+  MCP_TOOLS = 'manage_accounts'
   AUTH_PROVIDER = 'oidc'
   OIDC_RESOURCE = 'https://fiwell-v2-mcp-staging.fly.dev/http'
   # Budgets come from the Fiwell sync-server's own sharing, per signed-in user.

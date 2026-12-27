@@ -30,6 +30,9 @@ Fiwell-specific should go upstream as a pull request instead.
 
 ## Sign-in through Auth0
 
+Since 2026-12-27 the MCP trusts the sign-in gateway instead (see "Single sign-in for MCP
+clients" below); this section describes the direct Auth0 setup, which is the rollback.
+
 Clients such as claude.ai and ChatGPT sign in with OAuth (`AUTH_PROVIDER=oidc`) against
 Fiwell's Auth0 tenant, through its custom domain `https://auth.fiwell.com.br/` (the
 `OIDC_ISSUER` secret; tokens carry the domain the person signed in through, so don't mix it
@@ -159,7 +162,10 @@ on a Fly volume (clients, grants, tokens, its own signing key). Tests: `cd fiwel
 5. Switch the MCP: `OIDC_ISSUER = 'https://fiwell-mcp-auth-staging.fly.dev'` in `fly.staging.toml`
    `[env]`, merged, then `fly secrets unset OIDC_ISSUER -a fiwell-v2-mcp-staging` (the secret would
    win over `[env]`). Every connected AI client signs in once more. To go back, set the secret
-   to `https://auth.fiwell.com.br/` again.
+   to `https://auth.fiwell.com.br/` again. Done 2026-12-27.
+   Only Auth0 users whose email is verified get through the gateway: an old account that never
+   clicked the confirmation link needs "Send verification email" (or the email marked
+   verified) in Auth0 first.
 6. Once every client works through it, the per-service Auth0 applications (Claude, Cursor,
    ChatGPT) and the Auth0 Action that adds `fiwell_email` can go.
 

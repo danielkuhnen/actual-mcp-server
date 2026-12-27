@@ -1,0 +1,48 @@
+# Fiwell MCP sign-in (staging): one OAuth server for all of Fiwell's MCP servers.
+# AI clients register themselves here, people sign in with their Fiwell login
+# (Auth0, through ONE Auth0 application) and confirm on a permission screen.
+# See ../FIWELL.md, section "Single sign-in for MCP clients".
+#
+# Secrets (set by Daniel, never in this file):
+#   UPSTREAM_CLIENT_ID, UPSTREAM_CLIENT_SECRET  the Auth0 application "Fiwell MCP login"
+
+app = 'fiwell-mcp-auth-staging'
+primary_region = 'fra'
+
+[build]
+  dockerfile = 'Dockerfile'
+
+[env]
+  ISSUER = 'https://fiwell-mcp-auth-staging.fly.dev'
+  UPSTREAM_ISSUER = 'https://auth.fiwell.com.br/'
+  # The MCP servers this sign-in may issue tokens for (their OIDC_RESOURCE).
+  MCP_RESOURCES = 'https://fiwell-v2-mcp-staging.fly.dev/http'
+  DATA_DIR = '/data'
+  PORT = '8080'
+
+# Registered clients, grants, refresh tokens and this server's signing key.
+# One machine only (SQLite).
+[[mounts]]
+  source = 'fiwell_mcp_auth_data'
+  destination = '/data'
+
+[deploy]
+  strategy = 'immediate'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    grace_period = '10s'
+    interval = '30s'
+    method = 'GET'
+    path = '/health'
+    timeout = '5s'
+
+[[vm]]
+  size = 'shared-cpu-1x'
+  memory = '256mb'

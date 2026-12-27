@@ -25,6 +25,8 @@ Fiwell-specific should go upstream as a pull request instead.
 | `FIWELL.md` | This page |
 | `fly.staging.toml` | Fly.io app `fiwell-v2-mcp-staging` (region fra; Fly no longer takes new machines in cdg), writes on with every toolset but `admin`, pointing at `https://fiwell-v2-staging.fly.dev`, sign-in through Auth0 |
 | `.github/workflows/fiwell-staging-deploy.yml` | Deploys to Fly on every push to `fiwell` |
+| `fiwell-auth/` | Fiwell's single sign-in for MCP clients (its own Fly app `fiwell-mcp-auth-staging`) |
+| `.github/workflows/fiwell-auth-staging-deploy.yml` | Tests `fiwell-auth/` and deploys it when it changes on `fiwell` |
 
 ## Sign-in through Auth0
 
@@ -122,6 +124,44 @@ What exists if a write goes wrong:
   one rolls back the whole server, everyone's budgets, so it is for disasters only.
 - Not the app's undo: Ctrl+Z in Fiwell only undoes that tab's own last changes; changes that
   arrive by sync, the MCP's included, are not in it.
+
+## Single sign-in for MCP clients (`fiwell-auth/`)
+
+Today each AI service needs its own Auth0 application (Claude and Grok through CIMD,
+ChatGPT with a manual client id and secret), and the Auth0 Free plan allows 10. `fiwell-auth`
+is a small OAuth server in front of Auth0 that removes that:
+
+- any AI client registers itself (Dynamic Client Registration), nothing is created in Auth0;
+- the person signs in with their usual Fiwell login, through ONE Auth0 application
+  ("Fiwell MCP login"), and must have a verified email;
+- a permission screen (Portuguese) names the AI client, its redirect host and the account,
+  because anyone can register a client;
+- the client gets a 1-hour JWT access token for the MCP it asked for (`aud` = that MCP's
+  `OIDC_RESOURCE`, claim `fiwell_email`) and a 30-day refresh token.
+
+The MCP needs configuration only: `OIDC_ISSUER` = this server. It keeps
+`AUTH_BUDGET_ACL_CLAIM=fiwell_email`. Built on `oidc-provider` and `openid-client`, SQLite
+on a Fly volume (clients, grants, tokens, its own signing key). Tests: `cd fiwell-auth && npm test`
+(full flow against a mock Auth0).
+
+### Setting it up on staging
+
+1. Fly (Daniel): `fly apps create fiwell-mcp-auth-staging -o personal`, then
+   `fly volumes create fiwell_mcp_auth_data -a fiwell-mcp-auth-staging -r fra -s 1`, and a deploy
+   token `fly tokens create deploy -a fiwell-mcp-auth-staging` saved as the GitHub secret
+   `FLY_AUTH_API_TOKEN` of this repository.
+2. Auth0: application "Fiwell MCP login", Regular Web Application, Allowed Callback URL
+   `https://fiwell-mcp-auth-staging.fly.dev/login/callback`, grant Authorization Code,
+   only the Username-Password-Authentication connection, token endpoint auth Client Secret (Post).
+3. Fly secrets (Daniel): `fly secrets set -a fiwell-mcp-auth-staging UPSTREAM_CLIENT_ID=... UPSTREAM_CLIENT_SECRET=...`.
+4. Merge to `fiwell`: the workflow tests and deploys. Check
+   `https://fiwell-mcp-auth-staging.fly.dev/.well-known/oauth-authorization-server`.
+5. Switch the MCP: `OIDC_ISSUER = 'https://fiwell-mcp-auth-staging.fly.dev'` in `fly.staging.toml`
+   `[env]`, merged, then `fly secrets unset OIDC_ISSUER -a fiwell-v2-mcp-staging` (the secret would
+   win over `[env]`). Every connected AI client signs in once more. To go back, set the secret
+   to `https://auth.fiwell.com.br/` again.
+6. Once every client works through it, the per-service Auth0 applications (Claude, Cursor,
+   ChatGPT) and the Auth0 Action that adds `fiwell_email` can go.
 
 ## Updating to a new upstream release
 

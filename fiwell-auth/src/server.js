@@ -113,6 +113,8 @@ export async function createApp(config, { upstreamConfig } = {}) {
       id_token_signed_response_alg: 'RS256',
     },
     pkce: { required: () => true },
+    // Authorization code only (OAuth 2.1): no implicit or hybrid flows.
+    responseTypes: ['code'],
     features: {
       devInteractions: { enabled: false },
       registration: { enabled: true, initialAccessToken: false },

@@ -129,6 +129,8 @@ test('metadata advertises registration on both well-known paths', async () => {
     assert.equal(meta.issuer, authUrl);
     assert.ok(meta.registration_endpoint);
     assert.ok(meta.code_challenge_methods_supported.includes('S256'));
+    assert.deepEqual(meta.response_types_supported, ['code']);
+    assert.ok(!meta.grant_types_supported.includes('implicit'));
   }
 });
 

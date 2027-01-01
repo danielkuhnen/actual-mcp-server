@@ -293,7 +293,7 @@ export async function createApp(config, { upstreamConfig } = {}) {
       }
       if (claims.email_verified !== true) {
         res.status(403).type('html').send(errorPage(
-          'Seu e-mail ainda não foi confirmado. Confirme pelo link que o Fiwell enviou e tente de novo.'));
+          'Seu e-mail ainda não foi confirmado no login do Fiwell. Peça ao suporte do Fiwell para reenviar o e-mail de confirmação, clique no link que chegar e tente de novo.'));
         return;
       }
       store.saveAccount(claims.sub, String(claims.email).toLowerCase());
